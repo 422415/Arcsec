@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
-namespace LanShare;
+namespace Arcsec;
 
 internal sealed class FramePacingTimer : WaitHandle
 {

@@ -4,7 +4,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 
-namespace LanShare;
+namespace Arcsec;
 
 internal sealed record LanInterface(IPAddress Address, int PrefixLength)
 {
@@ -28,6 +28,7 @@ internal sealed record NearbyComputer(string Name, IPAddress Address)
 // never a credential. The viewer needs no listening port for broadcasts.
 internal static class NearbyComputers
 {
+    // Keep the discovery protocol compatible with earlier viewers.
     private const string Header = "LANSHARE-PAIR/1 ";
     private static readonly byte[] Query = "LANSHARE-FIND/1"u8.ToArray();
 

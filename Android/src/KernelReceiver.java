@@ -1,4 +1,4 @@
-package org.lanshare.viewer;
+package org.arcsec.viewer;
 
 import android.os.ParcelFileDescriptor;
 import android.system.*;

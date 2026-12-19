@@ -1,4 +1,4 @@
-// Native-size NV12 from LAN Share's limited-range BT.709 H.264 path.
+// Native-size NV12 from Arcsec's limited-range BT.709 H.264 path.
 // A thread reconstructs a 2x2 cell. Keep the luma samples at their original
 // locations and use the local luma/chroma relationship to recover text edges.
 Texture2D<float> luma : register(t0);

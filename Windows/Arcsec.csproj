@@ -10,11 +10,11 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>LanShare</AssemblyName>
-    <Version>0.50.0</Version>
+    <AssemblyName>Arcsec</AssemblyName>
+    <Version>0.51.0</Version>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Core/LanShare.Core.csproj" />
+    <ProjectReference Include="../Core/Arcsec.Core.csproj" />
     <PackageReference Include="SSH.NET" Version="2026.0.1" />
   </ItemGroup>
 </Project>

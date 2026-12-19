@@ -1,4 +1,4 @@
-package org.lanshare.viewer;
+package org.arcsec.viewer;
 
 // Schedule on the Surface timeline without sleeping on the decoder thread.
 final class FramePacer {

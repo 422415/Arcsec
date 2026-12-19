@@ -1,6 +1,6 @@
 using System.Drawing.Drawing2D;
 
-namespace LanShare;
+namespace Arcsec;
 
 internal sealed partial class ShareWindow
 {
@@ -37,7 +37,7 @@ internal sealed partial class ShareWindow
         rail.Width = RailWidth;
         rail.BackColor = Ink;
         rail.Padding = new Padding(16, 26, 16, 22);
-        var brand = LabelOf("LAN Share", Color.White);
+        var brand = LabelOf("Arcsec", Color.White);
         brand.Font = new Font("Segoe UI", 17, FontStyle.Bold);
         brand.Margin = new Padding(7, 1, 0, 0);
         var mark = new Panel { Width = 36, Height = 36, Margin = Padding.Empty };
@@ -144,12 +144,12 @@ internal sealed partial class ShareWindow
     private TabPage BuildViewer()
     {
         var page = Page("Connect");
-        AddRows(viewerWelcome, Title("Connect to a PC"), Intro("Open LAN Share on the PC you want to use."));
+        AddRows(viewerWelcome, Title("Connect to a PC"), Intro("Open Arcsec on the PC you want to use."));
         var preferred = Stack();
         AddRows(nearbyPanel, Heading("Nearby PCs"),
             LabelOf("On the other PC, choose Share this PC and click Start pairing.", Muted),
             Field("Choose a PC or enter its IP address", computers, 350), searchStatus, Row(joinNearby));
-        var savedHelp = LabelOf("Leave LAN Share open on the saved PC and connect here.", Muted);
+        var savedHelp = LabelOf("Leave Arcsec open on the saved PC and connect here.", Muted);
         pairedHostStatus.VisibleChanged += (_, _) => savedHelp.Visible = pairedHostStatus.Visible;
         savedHelp.Visible = false;
         FillCard(preferred, nearbyPanel, pairedHostStatus, savedHelp, Row(connectPaired, forgetHost));

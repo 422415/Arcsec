@@ -1,21 +1,21 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. The 0.36.0 viewer and 0.50.0 Windows host still appear as **LAN Share**. Pair on a trusted private LAN. An optional Internet preview lets a saved phone connect from another network. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use Arcsec 0.37.0 with the Windows 0.51.0 host. Pair on a trusted private LAN. An optional Internet preview lets a saved phone connect from another network. Audio is unavailable.
 
 ## Updating
 
-Install 0.36.0 over 0.1.1 through 0.35.0 to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.37.0 over versions 0.1.1 through 0.36.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
-1. Extract the complete Windows ZIP and run **LanShare.exe**. In **Share this PC**, select the display and choose **Compatible · 1080p at 60 fps**. Click **Start pairing**. If prompted, allow the app on private networks only.
-2. Install the viewer APK and open **LAN Share** on the phone. Join the same network as the PC and tap **Pair** beside its name. If it is missing, use **Enter address or invitation** with the PC's IPv4 address and leave the code empty. The host listens on TCP 49321. Discovery uses UDP 49321.
+1. Extract the complete Windows ZIP and run **Arcsec.exe**. In **Share this PC**, select the display and choose **Compatible · 1080p at 60 fps**. Click **Start pairing**. If prompted, allow the app on private networks only.
+2. Install the viewer APK and open **Arcsec** on the phone. Join the same network as the PC and tap **Pair** beside its name. If it is missing, use **Enter address or invitation** with the PC's IPv4 address and leave the code empty. The host listens on TCP 49321. Discovery uses UDP 49321.
 3. Compare all eight digits. If they match, choose **Match and share** on the PC and **Match and connect** on the phone. Cancel if they differ. You need a way to see both screens for this step.
-4. Leave LAN Share running on the unlocked PC. Tap **Connect** under **Saved PCs** to return. If you clicked **Stop sharing**, click **Start sharing** on the host first. If either address changes, forget the pairing on both devices and pair again.
+4. Leave Arcsec running on the unlocked PC. Tap **Connect** under **Saved PCs** to return. If you clicked **Stop sharing**, click **Start sharing** on the host first. If either address changes, forget the pairing on both devices and pair again.
 
 Paired devices can view and use an attached keyboard and mouse automatically. Clear **Allow keyboard and mouse automatically** on the PC for view-only access. **Revoke control** stops input now and disables automatic control for future sessions. Clear **Automatically allow viewing** to require host approval each time. The host saves both choices. You can also turn off **Use attached keyboard and mouse when allowed** on the phone.
 
-The host remembers one viewer. To keep an existing pairing, open **Use an invitation code** on the host, enter the phone address shown in LAN Share and create a one-time invitation. On the phone enter the host address and the private invitation code. Approve viewing on the PC.
+The host remembers one viewer. To keep an existing pairing, open **Use an invitation code** on the host, enter the phone address shown in Arcsec and create a one-time invitation. On the phone enter the host address and the private invitation code. Approve viewing on the PC.
 
 ## Away from home
 
@@ -73,4 +73,4 @@ The report includes the app version, phone model, Android version, connection st
 
 ## Build on Windows
 
-Set JAVA_HOME to a JDK 17 or 21 installation and ANDROID_HOME to an Android SDK containing platform 36 and Build Tools 35.0.0. Run `.\build.ps1` in this directory. The locally signed preview is written to `bin\LAN-Share-Viewer.apk`. Keep the local preview signing key out of source control. The phone generates its own device identity in Android Keystore.
+Set JAVA_HOME to a JDK 17 or 21 installation and ANDROID_HOME to an Android SDK containing platform 36 and Build Tools 35.0.0. Run `.\build.ps1` in this directory. The locally signed preview is written to `bin\Arcsec-Viewer.apk`. To update a preview built in another checkout, run `.\build.ps1 -PreviewKey C:\path\to\preview.p12` with the original preview key. Keep the signing key out of source control. The phone generates its own device identity in Android Keystore.

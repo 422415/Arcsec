@@ -2,22 +2,22 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using LanShare;
+using Arcsec;
 
 bool software = args.LastOrDefault() == "--software";
 if (software) args = args[..^1];
 bool viewing = args is ["view", _];
 if (!viewing && args is not ["host", _, _])
 {
-    Console.Error.WriteLine("LanShare.Linux host HOST_PRIVATE_IP VIEWER_PRIVATE_IP [--software]");
-    Console.Error.WriteLine("LanShare.Linux view HOST_PRIVATE_IP [--software]");
+    Console.Error.WriteLine("Arcsec.Linux host HOST_PRIVATE_IP VIEWER_PRIVATE_IP [--software]");
+    Console.Error.WriteLine("Arcsec.Linux view HOST_PRIVATE_IP [--software]");
     return 2;
 }
 
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
 using var helper = new Process {
-    StartInfo = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, viewing ? "lanshare-display" : "lanshare-capture")) {
+    StartInfo = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, viewing ? "arcsec-display" : "arcsec-capture")) {
         RedirectStandardOutput = !viewing,
         RedirectStandardInput = viewing,
         UseShellExecute = false

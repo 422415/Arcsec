@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace LanShare;
+namespace Arcsec;
 
 internal static class HostPointer
 {

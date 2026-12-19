@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
-namespace LanShare;
+namespace Arcsec;
 
 // The display power APIs act on the session. Bind the host's opt-in to one output.
 internal sealed class SharedDisplayPower : NativeWindow, IDisposable

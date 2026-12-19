@@ -1,4 +1,4 @@
-// Offscreen D3D11 test. Use the same generated shaders as LanShareGpu.dll.
+// Offscreen D3D11 test. Use the same generated shaders as ArcsecGpu.dll.
 #include "../Native/GpuVideo.cpp"
 #include <cassert>
 #include <random>

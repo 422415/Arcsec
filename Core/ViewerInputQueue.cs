@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 
-namespace LanShare;
+namespace Arcsec;
 
 /// <summary>A session's outgoing input. Unsent moves and advisory receipts can be replaced.</summary>
 public sealed class ViewerInputQueue(PreviewFreshness? controlPreview = null)

@@ -5,7 +5,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 
-namespace LanShare;
+namespace Arcsec;
 
 // One LNI3 connection. Pairing, candidate exchange and input control
 // stay on TLS. Each direction uses a separate random key for this session.

@@ -1,4 +1,4 @@
-package org.lanshare.viewer;
+package org.arcsec.viewer;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -23,7 +23,7 @@ import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
 import javax.net.ssl.SSLException;
-import static org.lanshare.viewer.Style.*;
+import static org.arcsec.viewer.Style.*;
 
 public final class ViewerActivity extends Activity {
     private Style style;
@@ -69,9 +69,9 @@ public final class ViewerActivity extends Activity {
         String version;
         try {version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
         catch(PackageManager.NameNotFoundException e){throw new IllegalStateException(e);}
-        String header="LAN Share "+version+" | Android "+Build.VERSION.RELEASE+" | "+
+        String header="Arcsec "+version+" | Android "+Build.VERSION.RELEASE+" | "+
                 Build.MANUFACTURER+" "+Build.MODEL+"\n";
-        ClipData clip=ClipData.newPlainText("LAN Share diagnostics",header+beforeRetry+latest.report());
+        ClipData clip=ClipData.newPlainText("Arcsec diagnostics",header+beforeRetry+latest.report());
         PersistableBundle extras=new PersistableBundle();
         extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true);
         clip.getDescription().setExtras(extras);
@@ -113,7 +113,7 @@ public final class ViewerActivity extends Activity {
         LinearLayout header=style.row();
         ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.launcher);
         header.addView(icon,style.dp(46),style.dp(46));style.space(header,12);
-        header.addView(style.label("LAN Share",23,INK,true),flex());
+        header.addView(style.label("Arcsec",23,INK,true),flex());
         TextView tag=style.label("Local network",13,TEAL,true);
         tag.setBackground(style.box(0xff133532,18));
         int d=style.dp(10);tag.setPadding(d,d/2,d,d/2);header.addView(tag);
@@ -125,7 +125,7 @@ public final class ViewerActivity extends Activity {
         style.space(body,28);
         body.addView(style.label("Connect to a PC",26,INK,true),fill());
         style.space(body,8);
-        body.addView(style.label("Pair once with Start pairing on the PC. For a saved PC, leave LAN Share open and tap Connect here.",15,DIM,false));
+        body.addView(style.label("Pair once with Start pairing on the PC. For a saved PC, leave Arcsec open and tap Connect here.",15,DIM,false));
         if(message!=null){
             style.space(body,14);
             TextView m=style.label(message,15,INK,false);
@@ -298,7 +298,7 @@ public final class ViewerActivity extends Activity {
             }catch(IOException | SecurityException e){
                 runOnUiThread(()->{if(discovery==net)status.setText("Discovery unavailable. Enter the PC address below.");});
             }
-        },"LAN Share nearby").start();
+        },"Arcsec nearby").start();
     }
 
     private void manual(){
@@ -357,7 +357,7 @@ public final class ViewerActivity extends Activity {
         final byte[] pin;
         final String invitation;
         final String relay;
-        final Thread thread=new Thread(this,"LAN Share connection");
+        final Thread thread=new Thread(this,"Arcsec connection");
         final CompletableFuture<Boolean> approval=new CompletableFuture<>();
         DesktopView desktop;
         TextView progress;

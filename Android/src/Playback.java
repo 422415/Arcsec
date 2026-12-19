@@ -1,4 +1,4 @@
-package org.lanshare.viewer;
+package org.arcsec.viewer;
 
 import android.graphics.*;
 import android.media.MediaCodec;
@@ -58,7 +58,7 @@ final class Playback {
             catch(InterruptedException stopping){Thread.currentThread().interrupt();}
             catch(Exception e){failure=e;session.close();}
             finally { release(); }
-        },"LAN Share decoder");
+        },"Arcsec decoder");
         decoder.start();
         try {
             while(true){

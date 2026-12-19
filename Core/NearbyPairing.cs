@@ -4,7 +4,7 @@ using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 
-namespace LanShare;
+namespace Arcsec;
 
 // Discovery supplies an address only. Both users must compare the number
 // before either side can remember a certificate or share a screen.

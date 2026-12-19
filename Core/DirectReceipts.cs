@@ -5,7 +5,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading.Channels;
 
-namespace LanShare;
+namespace Arcsec;
 
 // LNI2 returns signed frame numbers. LNI3 also negotiates a bidirectional
 // media socket. Only the TLS channel can refresh an input grant.

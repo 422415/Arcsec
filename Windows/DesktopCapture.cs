@@ -3,7 +3,7 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace LanShare;
+namespace Arcsec;
 
 internal sealed class DesktopCapture : IDisposable
 {

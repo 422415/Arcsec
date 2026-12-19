@@ -3,7 +3,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
-namespace LanShare;
+namespace Arcsec;
 
 public static class LanAddress
 {
@@ -89,7 +89,7 @@ public sealed class Invitation : IDisposable
     private static X509Certificate2 CreateIdentity(DateTimeOffset expires, bool persistent = false)
     {
         using var key = RSA.Create(2048);
-        var request = new CertificateRequest(persistent ? "CN=LAN Share Device" : "CN=LAN Share", key,
+        var request = new CertificateRequest(persistent ? "CN=Arcsec Device" : "CN=Arcsec", key,
             HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
         var roles = new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") };

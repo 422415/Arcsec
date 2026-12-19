@@ -1,4 +1,4 @@
-namespace LanShare;
+namespace Arcsec;
 
 public readonly record struct VideoDelivery(FrameCodec Codec, TimeSpan WriteTime, int? PendingFrames,
     TimeSpan? ReceiptTime = null)

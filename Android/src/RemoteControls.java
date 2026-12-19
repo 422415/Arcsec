@@ -1,4 +1,4 @@
-package org.lanshare.viewer;
+package org.arcsec.viewer;
 
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit;
 final class RemoteControls {
     private final LanSession session;
     private final ThreadPoolExecutor writer=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(64),r->new Thread(r,"LAN Share input"));
+            new ArrayBlockingQueue<>(64),r->new Thread(r,"Arcsec input"));
     private int buttons;
     private long lastMove;
 

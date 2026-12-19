@@ -5,6 +5,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="LanShare.Tests" />
+    <InternalsVisibleTo Include="Arcsec.Tests" />
   </ItemGroup>
 </Project>

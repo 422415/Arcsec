@@ -8,7 +8,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Threading.Channels;
-using LanShare;
+using Arcsec;
 
 {
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));

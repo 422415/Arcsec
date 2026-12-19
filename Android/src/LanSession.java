@@ -1,4 +1,4 @@
-package org.lanshare.viewer;
+package org.arcsec.viewer;
 
 import java.io.*;
 import java.net.*;
@@ -22,6 +22,7 @@ import javax.crypto.spec.SecretKeySpec;
 /** Wire-compatible with Core/Session.cs. */
 final class LanSession implements Closeable {
     static final int PORT = 49321, MAX_FRAME = 4 * 1024 * 1024;
+    // Keep the discovery protocol compatible with earlier hosts.
     static final byte[] FIND = ascii("LANSHARE-FIND/1");
     static final String NOTICE = "LANSHARE-PAIR/1 ";
     private static final int POINTER = 13, RECEIVED = 14, AVC = 17, TIMING = 25, HEVC420 = 26;
@@ -132,7 +133,7 @@ final class LanSession implements Closeable {
                     && (ip.getAddress()[0]&255)>0 && (ip.getAddress()[0]&255)<224)
                 return new InetSocketAddress(ip,port);
         }
-        throw new IOException("Enter the temporary Internet address and port shown by LAN Share.");
+        throw new IOException("Enter the temporary Internet address and port shown by Arcsec.");
     }
 
     static boolean sameLan(Inet4Address local, int prefix, InetAddress pc) {
@@ -679,7 +680,7 @@ final class LanSession implements Closeable {
             header&=~RELAY_REPAIR_FLAG;
         }
         int size=header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG);
-        if(size<1 || size>MAX_FRAME) throw new IOException("Unexpected LAN Share frame type or size.");
+        if(size<1 || size>MAX_FRAME) throw new IOException("Unexpected Arcsec frame type or size.");
         picture.avc=header<0;
         picture.hevc=(header&HEVC_FLAG)!=0;
         if(picture.avc && picture.hevc)throw new IOException("Invalid video codec flags.");

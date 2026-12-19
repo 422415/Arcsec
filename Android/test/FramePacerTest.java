@@ -1,4 +1,4 @@
-package org.lanshare.viewer;
+package org.arcsec.viewer;
 
 // Plain JVM test. Times are relative to the first complete picture.
 public final class FramePacerTest {

@@ -1,4 +1,4 @@
-package org.lanshare.viewer;
+package org.arcsec.viewer;
 
 import java.net.Socket;
 import java.security.*;
@@ -6,9 +6,10 @@ import java.security.cert.X509Certificate;
 import javax.net.ssl.X509KeyManager;
 
 // Schannel can advertise its local issuers. Our device identity is self-signed
-// and authenticated by LAN Share on both screens, independently of that list.
+// and authenticated by Arcsec on both screens, independently of that list.
 final class PhoneKey implements X509KeyManager {
     // A separate alias ensures an APK update cannot reuse the original restricted RSA key.
+    // Existing pairings pin the key stored under this alias.
     static final String ALIAS="lanshare-viewer-p256";
     private final PrivateKey key;
     private final X509Certificate cert;

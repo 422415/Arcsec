@@ -2,7 +2,7 @@
 
 Arcsec streams a Windows desktop to another PC or an Android phone. Pair on a trusted local network, then reconnect from a saved phone over the Internet. The Android viewer supports H.264 and HEVC, encrypted direct UDP video, and relay recovery. Automatic quality adjusts the stream as network conditions change.
 
-The Windows **0.50.0** and Android **0.36.0** previews still display **LAN Share**. The instructions below use the names shown in those builds.
+The current previews are **Windows 0.51.0** and **Android 0.37.0**. Existing Windows pairings and access settings carry over. On Android, install the update over your current viewer using the same signing key.
 
 | Platform | Get started | Build |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ For streaming settings, see [Automatic video quality](#automatic-video-quality) 
 
 ## Connect two Windows PCs
 
-Extract the complete archive on both PCs and run `LanShare.exe` as a standard user. Leave `LanShareGpu.dll` and the `aji-video` folder beside the executable. This build is unsigned.
+Extract the complete archive on both PCs and run `Arcsec.exe` as a standard user. Leave `ArcsecGpu.dll` and the `aji-video` folder beside the executable. This build is unsigned.
 
 1. On the PC you want to see, choose **Share this PC**, check the screen and click **Start pairing**. The invitation lasts two minutes. If you have several network adapters, choose the correct local address under **More settings** first.
 2. On the PC in front of you, choose **Connect**. Select the other PC by name and click **Connect**. If its name does not appear, enter the private IP shown on the sharing PC instead.
@@ -25,7 +25,7 @@ Both PCs must be on the same private IPv4 subnet for nearby pairing. The host ne
 
 ## Reconnect
 
-Leave LAN Share running on the unlocked host and choose **Connect** on the saved viewer. With the default settings the host gets ready when the app opens, when Windows unlocks after an active wait, and after each disconnect. This also applies to existing pairings. LAN Share does not start with Windows. **Stop sharing** closes the listener until you click **Start sharing** or reopen the app. Stop sharing to change the screen or video profile.
+Leave Arcsec running on the unlocked host and choose **Connect** on the saved viewer. With the default settings the host gets ready when the app opens, when Windows unlocks after an active wait, and after each disconnect. This also applies to existing pairings. Arcsec does not start with Windows. **Stop sharing** closes the listener until you click **Start sharing** or reopen the app. Stop sharing to change the screen or video profile.
 
 The host remembers both checkboxes across restarts. **Revoke control** also turns off automatic control for the next connection. Clear **Automatically allow viewing** to stop an automatic session and require approval each time. With this setting off, click **Start sharing** after opening the host and choose **Allow viewing** within 30 seconds of a request. A one-time invitation always requires approval, starts view-only and expires on disconnect.
 
@@ -33,7 +33,7 @@ Choose **Stop and forget viewer** to stop and remove the pairing on the host, or
 
 ## Try a paired Android phone over the Internet
 
-Use Android 0.35.0 and a Windows host with TLS 1.3 support. Pair once on the home LAN. The Internet option works with an existing phone pairing. It does not accept invitation codes or new devices. Older 0.3.0 and 0.4.0 viewers can still use the relay.
+Use Android 0.37.0 and a Windows host with TLS 1.3 support. Pair once on the home LAN. The Internet option works with an existing phone pairing. It does not accept invitation codes or new devices. Older 0.3.0 and 0.4.0 viewers can still use the relay.
 
 1. On the host, choose **Stop sharing** if it is waiting for a LAN connection. Check the selected display and quality. Choose **Try Internet for 1 hour** and confirm. Keep Windows unlocked. During this preview, LAN connections to this host pause.
 2. On the phone, tap **Internet** under the saved PC. Enter the temporary address exactly as shown, including the port. Keep it private. For an off-LAN test use cellular data with Wi-Fi off. Data usage depends on video bitrate.
@@ -101,9 +101,9 @@ On the sharing PC, open **Use an invitation code**, enter the viewer’s private
 
 On a Windows host that already has the Parsec Virtual Display Adapter installed, choose a GPU profile and **Start sharing**. Check **Automatically allow viewing**, then **Use a virtual screen**. Clear **Allow keyboard and mouse automatically** for a view-only connection. The virtual screen choice lasts for the current listener. Windows must be signed in and unlocked.
 
-After the paired viewer authenticates, LAN Share makes a single virtual screen active. **Other displays go dark and Windows may move open windows.** The virtual screen uses the selected resolution and the highest supported refresh rate from the stream rate through 240 Hz. For example, a 4K 60 fps stream can capture a 3840 × 2160 desktop at 240 Hz.
+After the paired viewer authenticates, Arcsec makes a single virtual screen active. **Other displays go dark and Windows may move open windows.** The virtual screen uses the selected resolution and the highest supported refresh rate from the stream rate through 240 Hz. For example, a 4K 60 fps stream can capture a 3840 × 2160 desktop at 240 Hz.
 
-Disconnecting stops capture and revokes input. LAN Share keeps the virtual screen for 10 seconds so a quick, authenticated reconnect can reuse it. Choose **Stop sharing** or clear the temporary screen checkbox while waiting to start restoring the original layout immediately. Windows can take a few seconds to switch. If the local user changes the active outputs, LAN Share ends the share and leaves the new layout alone. If another Parsec screen is active or the requested mode is unavailable, setup stops before sharing. LAN Share does not install a driver or save new Windows display settings.
+Disconnecting stops capture and revokes input. Arcsec keeps the virtual screen for 10 seconds so a quick, authenticated reconnect can reuse it. Choose **Stop sharing** or clear the temporary screen checkbox while waiting to start restoring the original layout immediately. Windows can take a few seconds to switch. If the local user changes the active outputs, Arcsec ends the share and leaves the new layout alone. If another Parsec screen is active or the requested mode is unavailable, setup stops before sharing. Arcsec does not install a driver or save new Windows display settings.
 
 ## Compare GPU and JPEG on your PCs
 
@@ -111,7 +111,7 @@ Start with **Compatible · 1080p at 30 fps** on the host and review the video st
 
 The GPU profile tries Windows Graphics Capture first on an indirect display adapter and DXGI Desktop Duplication first on other adapters. If the selected capture source fails or produces no packets, the host tries the other source. Both sources feed the same Direct3D 11 video processor and hardware Media Foundation H.264 encoder. It targets up to 1080p at 30, 60, or 120 fps. With automatic quality off, each GPU H.264 profile targets 16 Mb/s. The viewer uses hardware-backed decoder surfaces through Media Foundation and Direct3D. With direct preview off, the decoded image is copied back for the WinForms bitmap preview. Use **Screen to share** to choose the primary display or a connected secondary display, including a virtual monitor. The GPU pipeline targets landscape SDR. GPU capture, JPEG fallback and pointer coordinates use the selected display. Both video modes show the host pointer. The viewer draws a standard arrow when the pointer is sent separately and uses the existing image when GPU capture already includes the pointer. Driver capability, display mode, and Windows Media Foundation availability are checked at runtime. If the host cannot start a 120 fps hardware stream, it retries at 60 fps and reports the change. If H.264 fails after startup or the viewer cannot decode it, the session can switch to the 1080p JPEG profile.
 
-When the selected indirect display is the only active output, the host can enable **Keep the shared display awake** before starting a session. After the viewer is approved, LAN Share resets the Windows display idle timer once and holds a display request for that session. Viewing and remote input retain separate permissions. On disconnect, LAN Share releases its request and restores an initially sleeping display if it is still the same sole output and the session has received no input.
+When the selected indirect display is the only active output, the host can enable **Keep the shared display awake** before starting a session. After the viewer is approved, Arcsec resets the Windows display idle timer once and holds a display request for that session. Viewing and remote input retain separate permissions. On disconnect, Arcsec releases its request and restores an initially sleeping display if it is still the same sole output and the session has received no input.
 
 ## HEVC 4:4:4 for desktop text
 
@@ -129,19 +129,19 @@ Repairs use extra bandwidth and some GPU time. Gradients, moving content and sma
 
 **Fast scrolling** is an experimental profile for documents, terminals and editors. Select 4K / 60 fps or 4K / 120 fps on the host. It needs Windows Graphics Capture at native size, HEVC 4:4:4 and a viewer that advertises GPU reconstruction. The regular HEVC path supplies the initial image and handles complex changes such as video playback.
 
-The host checks all 128 pixels of each 16 × 8 block against the previous desktop. A block can stay in place, move up or down by up to 64 pixels or carry new BGRA pixels. The viewer applies each update in order, even if it skips a presentation. New pixels are lossless. When the update fits, the host also refreshes a 16-pixel-wide strip to correct compression errors inherited from video. A full pass at 4K takes at least 240 block updates. LAN Share retries any strips that exceeded the packet budget on the next pass. If the necessary changes exceed the budget, the host sends the same captured picture as HEVC. This option uses more GPU memory and can increase bandwidth. It runs separately from **Text beside video**.
+The host checks all 128 pixels of each 16 × 8 block against the previous desktop. A block can stay in place, move up or down by up to 64 pixels or carry new BGRA pixels. The viewer applies each update in order, even if it skips a presentation. New pixels are lossless. When the update fits, the host also refreshes a 16-pixel-wide strip to correct compression errors inherited from video. A full pass at 4K takes at least 240 block updates. Arcsec retries any strips that exceeded the packet budget on the next pass. If the necessary changes exceed the budget, the host sends the same captured picture as HEVC. This option uses more GPU memory and can increase bandwidth. It runs separately from **Text beside video**.
 
 Once the first block update arrives, the direct viewer shows the share of submitted pictures reconstructed this way each second. For example, **100% scroll** means every submission in that interval used block updates. **0% scroll** means video handled all of them. The profile can switch between the two as the picture changes.
 
 During 60 fps video on a 240 Hz desktop, moving text can hide repetitions in a movie. Fast scrolling samples the regions that need new video pixels to estimate where the movie changes. The host can then shift capture for a click within a repeated movie picture. These timing samples cannot authorize discarding a picture. That still requires an exact comparison.
 
-With the video DLLs installed, LAN Share selects the smallest 60 fps desktop profile that fits the selected screen, up to 4K. A manual video choice takes precedence. For larger screens, **1440p / 60 fps** targets 24 Mbps. **1440p / 120 fps** and **4K / 60 fps** start at 36 Mbps. **4K / 120 fps** targets 72 Mbps to preserve the same number of bits per frame as 4K60. Actual traffic depends on the picture. Use a display that refreshes at 120 Hz or faster at each end to see the extra updates. If 4K120 hardware encoding fails to start, the host tries 4K60 before switching to H.264.
+With the video DLLs installed, Arcsec selects the smallest 60 fps desktop profile that fits the selected screen, up to 4K. A manual video choice takes precedence. For larger screens, **1440p / 60 fps** targets 24 Mbps. **1440p / 120 fps** and **4K / 60 fps** start at 36 Mbps. **4K / 120 fps** targets 72 Mbps to preserve the same number of bits per frame as 4K60. Actual traffic depends on the picture. Use a display that refreshes at 120 Hz or faster at each end to see the extra updates. If 4K120 hardware encoding fails to start, the host tries 4K60 before switching to H.264.
 
 The host keeps smaller desktops at their original size and fits larger desktops within the chosen limit. Use the same build at both ends and check the dimensions in the viewer status. A viewer without the larger-frame capability stays within 1920 × 1080. The H.264 and JPEG limits stay unchanged.
 
 When the announcement arrives before the first capture, the host starts directly in HEVC. With Windows Graphics Capture, a 120 or 240 Hz desktop can feed the 60 fps profile and a 240 Hz desktop can feed the 120 fps profile. The host uses the source timestamps to select frames. It keeps the latest intermediate update long enough to send it if the desktop goes still. Sharing an existing screen leaves its refresh rate unchanged.
 
-Keep `LanShareGpu.dll` beside the application and put `aji_live_video.dll` and its FFmpeg dependencies in an `aji-video` subdirectory on both PCs. The libaji build option is `AJI_LIVE_VIDEO=ON` with `AJI_FFMPEG_ROOT` pointing to FFmpeg headers and import libraries. The tested FFmpeg build enables `hevc_nvenc`, the HEVC decoder and the D3D11VA HEVC Range Extensions changes shipped by Moonlight. The live library accepts D3D11 desktop textures and returns HEVC packets. It uses no inference models.
+Keep `ArcsecGpu.dll` beside the application and put `aji_live_video.dll` and its FFmpeg dependencies in an `aji-video` subdirectory on both PCs. The libaji build option is `AJI_LIVE_VIDEO=ON` with `AJI_FFMPEG_ROOT` pointing to FFmpeg headers and import libraries. The tested FFmpeg build enables `hevc_nvenc`, the HEVC decoder and the D3D11VA HEVC Range Extensions changes shipped by Moonlight. The live library accepts D3D11 desktop textures and returns HEVC packets. It uses no inference models.
 
 ## Automatic video quality
 
@@ -183,7 +183,7 @@ Keep the host at **GPU H.264 · 1080p / 60 fps** with automatic quality off for 
 
 Direct preview submits the newest available picture through a three-buffer DXGI flip-model swap chain with a maximum frame latency of two. It can skip a busy presentation while still decoding pictures in order. **Preview submit** measures the CPU call that submits a ready picture. Decoding, GPU completion and physical scanout are outside this timer. **fps preview** counts successful submissions. Windows can still replace a submitted picture before it appears. Compare **fps preview** and skipped submissions with the host’s **fps sent** under steady motion. The host’s **Frame receipt** metric is available in both modes.
 
-If Direct3D presentation fails or stalls on a visible window, the viewer uses its existing bitmap preview with hardware decoding. Its status identifies a stall recovery or shows the Windows error. The viewer pauses remote input and releases held controls if the preview stops updating. Fresh frames let the existing approved control session resume. If hardware decoding itself fails, the session can still switch to JPEG. The preview needs the matching `LanShareGpu.dll` beside the executable. When the Windows decoder temporarily returns `0xC00D36B5`, the viewer drains pending output and retries the same H.264 packet before requesting JPEG.
+If Direct3D presentation fails or stalls on a visible window, the viewer uses its existing bitmap preview with hardware decoding. Its status identifies a stall recovery or shows the Windows error. The viewer pauses remote input and releases held controls if the preview stops updating. Fresh frames let the existing approved control session resume. If hardware decoding itself fails, the session can still switch to JPEG. The preview needs the matching `ArcsecGpu.dll` beside the executable. When the Windows decoder temporarily returns `0xC00D36B5`, the viewer drains pending output and retries the same H.264 packet before requesting JPEG.
 
 ## Test the viewer latency options
 
@@ -205,7 +205,7 @@ Use the updated build on both PCs and create a fresh invitation. Keep the host l
 
 ## Tracing a Windows GPU share
 
-Set `LANSHARE_FRAME_TRACE_DIR` to an existing writable directory before launching the host. Close the share normally to write the input, packet and session-counter CSVs. Each encoder instance retains up to 16,384 successful inputs and 16,384 packet observations in memory. Session counters continue beyond the row limit and include capture attempts and timeouts before the first frame. The CSVs contain timing and size metadata only. Unset the variable for ordinary sessions.
+Set `ARCSEC_FRAME_TRACE_DIR` to an existing writable directory before launching the host. Close the share normally to write the input, packet and session-counter CSVs. Each encoder instance retains up to 16,384 successful inputs and 16,384 packet observations in memory. Session counters continue beyond the row limit and include capture attempts and timeouts before the first frame. The CSVs contain timing and size metadata only. Unset the variable for ordinary sessions.
 
 Windows Graphics Capture also records up to 16,384 delivered frames in `*-arrivals.csv`. Join `wgc_id` to the inputs file with the same filename prefix. Each row records the Windows frame timestamp in 100-nanosecond units, then host performance-counter ticks for callback entry, publication to the pending slot, and pickup or replacement. Divide counter ticks by `hz` to obtain seconds. A zero pickup and replacement means the frame was still pending when the session closed.
 
@@ -216,7 +216,7 @@ Join the input and packet CSVs on `pts` within the same instance. This is the Me
 - `kind=D` has a DXGI desktop present timestamp. `P` is an acquired surface without a new desktop present, and `R` reuses the cached desktop after a timeout. Use only `D` for capture age (`acquired - present`). `accumulated` is DXGI's count. A Windows Graphics Capture update uses `kind=W`. Its accumulation count includes superseded frame arrivals since the previous acquisition.
 - `copy..copied`, `alloc..allocated`, `blit..converted` and `submit..submitted` bracket CPU calls for the desktop copy, NV12 allocation, video processor blit and encoder input. `allocated..blit` includes processor view setup. Every eighth input also attempts GPU timestamp queries around the copy and blit. Negative microsecond values mean no valid sample. Query collection never requests a GPU flush or waits for completion.
 - `pull - submitted` ends when polling observes available output. It includes scheduling and poll delay. `last_empty` is the preceding poll that found no output, if any. `copied` marks packet availability in caller memory and `returned` includes any work feeding the next input before returning the packet.
-- The optional .NET EventSource `LanShare-Video` emits `FrameReceipt(frameNumber, elapsedMilliseconds)` for acknowledged frames. It measures from host write start until the first acknowledgment reaches the host. On Android Internet sessions with direct video enabled, that acknowledgment can precede decoding. Screen scanout is outside this measurement.
+- The optional .NET EventSource `Arcsec-Video` emits `FrameReceipt(frameNumber, elapsedMilliseconds)` for acknowledged frames. It measures from host write start until the first acknowledgment reaches the host. On Android Internet sessions with direct video enabled, that acknowledgment can precede decoding. Screen scanout is outside this measurement.
 
 ## Prototype boundaries
 
@@ -235,19 +235,19 @@ The app runs in the signed-in user’s session without a background service. It 
 From the source folder in an x64 Visual Studio developer shell with the .NET 10 SDK and Windows SDK installed, run
 
 ```powershell
-dotnet publish Windows/LanShare.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
+dotnet publish Windows/Arcsec.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
 New-Item -ItemType Directory -Force native-build
 fxc /nologo /T cs_5_0 /E main /Vn CompareTilesCS /Fh native-build\CompareTilesCode.h Native\CompareTiles.hlsl
 fxc /nologo /T cs_5_0 /E Equal /Vn CompareDesktopCS /Fh native-build\CompareDesktopCode.h Native\CompareTiles.hlsl
 fxc /nologo /T cs_5_0 /E main /Vn Chroma420CS /Fh native-build\Chroma420Code.h Native\Chroma420.hlsl
 fxc /nologo /T cs_5_0 /E Find /Vn FindScrollCS /Fh native-build\FindScrollCode.h Native\DesktopScroll.hlsl
 fxc /nologo /T cs_5_0 /D REPLAY=1 /E Replay /Vn ReplayScrollCS /Fh native-build\ReplayScrollCode.h Native\DesktopScroll.hlsl
-cl /nologo /std:c++20 /EHsc /O2 /LD /Inative-build /D_WIN32_WINNT=0x0A00 Native\GpuVideo.cpp /link /OUT:publish\LanShareGpu.dll d3d11.lib dxgi.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib strmiids.lib ole32.lib oleaut32.lib user32.lib windowsapp.lib
+cl /nologo /std:c++20 /EHsc /O2 /LD /Inative-build /D_WIN32_WINNT=0x0A00 Native\GpuVideo.cpp /link /OUT:publish\ArcsecGpu.dll d3d11.lib dxgi.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib strmiids.lib ole32.lib oleaut32.lib user32.lib windowsapp.lib
 cl /nologo /std:c++20 /EHsc Tests\CapturePacer.cpp
 .\CapturePacer.exe
 cl /nologo /std:c++20 /EHsc /O2 /Inative-build /D_WIN32_WINNT=0x0A00 Tests\DesktopScroll.cpp /link d3d11.lib dxgi.lib mfplat.lib mfuuid.lib wmcodecdspuuid.lib strmiids.lib ole32.lib oleaut32.lib user32.lib windowsapp.lib
 .\DesktopScroll.exe
-dotnet run --project Tests/LanShare.Tests.csproj -c Release
+dotnet run --project Tests/Arcsec.Tests.csproj -c Release
 ```
 
 Run `cl` from a Visual Studio Developer PowerShell targeting the same architecture as the .NET build. For ARM64, publish with `-r win-arm64` and use ARM64 C++ build tools.

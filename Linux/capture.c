@@ -140,6 +140,7 @@ static void created(GObject *object, GAsyncResult *result, gpointer unused)
 int main(int argc, char **argv)
 {
     software = argc == 2 && g_str_equal(argv[1], "--software");
+    g_set_application_name("Arcsec");
     gst_init(NULL, NULL);
     loop = g_main_loop_new(NULL, FALSE);
     g_autoptr(XdpPortal) portal = xdp_portal_new();

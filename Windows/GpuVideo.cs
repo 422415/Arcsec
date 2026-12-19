@@ -5,7 +5,7 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
-namespace LanShare;
+namespace Arcsec;
 
 internal sealed class NativeVideoException : InvalidOperationException
 {
@@ -14,7 +14,7 @@ internal sealed class NativeVideoException : InvalidOperationException
 
 internal static class NativeVideo
 {
-    private const string Library = "LanShareGpu.dll";
+    private const string Library = "ArcsecGpu.dll";
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern int LanCanCreateTemporaryDisplay();
@@ -308,7 +308,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
         return Task.Run<ReadOnlyMemory<byte>>(() =>
         {
             if (NativeVideo.LanMaskStillText(pixels, n, width) == 0) return ReadOnlyMemory<byte>.Empty;
-            int bytes = LanShare.StillText.Compress(pixels.AsSpan(0, n), width, packet);
+            int bytes = Arcsec.StillText.Compress(pixels.AsSpan(0, n), width, packet);
             return packet.AsMemory(0, bytes);
         });
     }

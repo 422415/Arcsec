@@ -2,14 +2,19 @@ using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 
-namespace LanShare;
+namespace Arcsec;
 
 internal sealed record PairedDevice(IPAddress Address, byte[] Fingerprint);
 
 internal sealed class PairedDevices
 {
-    private static readonly string Root = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LAN Share");
+    // Upgrades share the existing pins, access settings and identity with older
+    // builds so forgetting a device in either app revokes the same pairing.
+    private static readonly string LocalData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    private static readonly bool UseLegacyStore = !Directory.Exists(Path.Combine(LocalData, "Arcsec")) &&
+        Directory.Exists(Path.Combine(LocalData, "LAN Share"));
+    private static readonly string StorageName = UseLegacyStore ? "LAN Share" : "Arcsec";
+    private static readonly string Root = Path.Combine(LocalData, StorageName);
     public static readonly PairedDevices Host = new("paired-host.txt");
     public static readonly PairedDevices Viewer = new("paired-viewer.txt");
     private static readonly string AccessFile = Path.Combine(Root, "paired-access.txt");
@@ -84,17 +89,18 @@ internal sealed class PairedDevices
     public static X509Certificate2 OpenIdentity()
     {
         using var user = WindowsIdentity.GetCurrent();
-        using var mutex = new Mutex(false, $@"Local\LanShare-DeviceIdentity-{user.User!.Value}");
+        var lockName = UseLegacyStore ? "LanShare" : "Arcsec";
+        using var mutex = new Mutex(false, $@"Local\{lockName}-DeviceIdentity-{user.User!.Value}");
         try
         {
             if (!mutex.WaitOne(TimeSpan.FromSeconds(5)))
-                throw new InvalidOperationException("Another LAN Share window is setting up the device identity. Try again.");
+                throw new InvalidOperationException("Another Arcsec window is setting up the device identity. Try again.");
         }
         catch (AbandonedMutexException) { } // The current process now owns the mutex.
 
         try
         {
-            using var store = new X509Store("LAN Share Device Identity", StoreLocation.CurrentUser);
+            using var store = new X509Store($"{StorageName} Device Identity", StoreLocation.CurrentUser);
             store.Open(OpenFlags.ReadWrite);
             var now = DateTime.Now;
             var certificates = store.Certificates;

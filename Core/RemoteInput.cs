@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using Timer = System.Threading.Timer;
 
-namespace LanShare;
+namespace Arcsec;
 
 public enum InputKind : byte
 {

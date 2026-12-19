@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Core/LanShare.Core.csproj" />
+    <ProjectReference Include="../Core/Arcsec.Core.csproj" />
     <Compile Include="../Windows/FramePacingTimer.cs" Link="FramePacingTimer.cs" />
     <Compile Include="../Windows/StillText.cs" Link="StillText.cs" />
   </ItemGroup>

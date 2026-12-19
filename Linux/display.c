@@ -39,6 +39,7 @@ static void picture(GstAppSrc *source, guint requested, gpointer unused)
 
 int main(int argc, char **argv)
 {
+    g_set_application_name("Arcsec");
     gst_init(NULL, NULL);
     gboolean software = argc == 2 && g_str_equal(argv[1], "--software");
     // A late presentation can be discarded only after decoding. The

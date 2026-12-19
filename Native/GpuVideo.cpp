@@ -1379,7 +1379,7 @@ extern "C" __declspec(dllexport) HANDLE __cdecl LanBeginDisplayRequest() {
     REASON_CONTEXT reason{};
     reason.Version = POWER_REQUEST_CONTEXT_VERSION;
     reason.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
-    wchar_t description[] = L"LAN Share is streaming the selected display";
+    wchar_t description[] = L"Arcsec is streaming the selected display";
     reason.Reason.SimpleReasonString = description;
     HANDLE request = PowerCreateRequest(&reason);
     if (request == INVALID_HANDLE_VALUE) return nullptr;

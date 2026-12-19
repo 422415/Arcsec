@@ -1,4 +1,4 @@
-package org.lanshare.viewer;
+package org.arcsec.viewer;
 
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -16,7 +16,7 @@ final class ViewerIdentity {
             long now=System.currentTimeMillis();
             gen.initialize(new KeyGenParameterSpec.Builder(PhoneKey.ALIAS,
                     KeyProperties.PURPOSE_SIGN|KeyProperties.PURPOSE_VERIFY)
-                    .setCertificateSubject(new X500Principal("CN=LAN Share Viewer"))
+                    .setCertificateSubject(new X500Principal("CN=Arcsec Viewer"))
                     .setCertificateNotBefore(new Date(now-60_000))
                     .setCertificateNotAfter(new Date(now+5L*365*24*3600*1000))
                     .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))

@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 using Renci.SshNet;
 using Renci.SshNet.Common;
 
-namespace LanShare;
+namespace Arcsec;
 
 // A temporary transport for the paired-only TLS listener. There is never a
 // forward to the LAN listener, a configurable target or a user SSH identity.

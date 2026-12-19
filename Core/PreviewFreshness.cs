@@ -1,4 +1,4 @@
-namespace LanShare;
+namespace Arcsec;
 
 public sealed class PreviewFreshness(TimeProvider? timeProvider = null)
 {

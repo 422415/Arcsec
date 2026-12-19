@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-namespace LanShare;
+namespace Arcsec;
 
 internal sealed class WindowsInput(string displayName)
 {

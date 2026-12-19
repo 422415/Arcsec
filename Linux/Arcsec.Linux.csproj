@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Core/LanShare.Core.csproj" />
+    <ProjectReference Include="../Core/Arcsec.Core.csproj" />
   </ItemGroup>
 </Project>

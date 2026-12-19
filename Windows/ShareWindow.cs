@@ -6,14 +6,14 @@ using System.Security.Cryptography.X509Certificates;
 using System.Diagnostics;
 using Microsoft.Win32;
 
-namespace LanShare;
+namespace Arcsec;
 
 internal sealed partial class ShareWindow : Form
 {
     private readonly PageTabs tabs = new() { Dock = DockStyle.Fill, Margin = Padding.Empty };
     private readonly ComboBox video = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ComboBox captureDisplay = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private bool matchDisplay = File.Exists(Path.Combine(AppContext.BaseDirectory, "LanShareGpu.dll")) &&
+    private bool matchDisplay = File.Exists(Path.Combine(AppContext.BaseDirectory, "ArcsecGpu.dll")) &&
         File.Exists(Path.Combine(AppContext.BaseDirectory, "aji-video", "aji_live_video.dll"));
     private sealed record MonitorChoice(string Name, string Label, Size Size)
     {
@@ -237,7 +237,7 @@ internal sealed partial class ShareWindow : Form
         controlStatus.Text = "Control revoked. Screen sharing continues.";
     }
 
-    private const string ApplicationTitle = "LAN Share 0.50.0 preview";
+    private const string ApplicationTitle = "Arcsec 0.51.0 preview";
 
     private void RefreshCaptureDisplays()
     {

@@ -1,4 +1,4 @@
-namespace LanShare;
+namespace Arcsec;
 
 internal static class Program
 {

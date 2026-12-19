@@ -6,8 +6,8 @@ Share one monitor from an attended Wayland session or view an H.264 stream on a 
 
 Use the graphical user's terminal on a trusted LAN. The host needs an approved inbound TCP path on port 49321 from the viewer. No service or firewall change is made.
 
-1. In the extracted directory, run `./LanShare.Linux host HOST_PRIVATE_IP VIEWER_PRIVATE_IP --software`. For example, `./LanShare.Linux host 192.168.1.20 192.168.1.35 --software` listens on .20 and accepts the specified viewer on .35. Share the short-lived invitation privately.
-2. In LAN Share on the Windows viewer, use **Connect** with the host address and invitation. The viewer must be able to decode H.264.
+1. In the extracted directory, run `./Arcsec.Linux host HOST_PRIVATE_IP VIEWER_PRIVATE_IP --software`. For example, `./Arcsec.Linux host 192.168.1.20 192.168.1.35 --software` listens on .20 and accepts the specified viewer on .35. Share the short-lived invitation privately.
+2. In Arcsec on the Windows viewer, use **Connect** with the host address and invitation. The viewer must be able to decode H.264.
 3. Check the viewer address on the host. Type `yes` and choose one monitor in the desktop picker within 30 seconds. Declining sends no picture. The desktop portal manages screen selection.
 4. Press Ctrl+C on the host or end sharing from the portal. Closing the viewer also ends the session. Start a new invitation to share again or after a display configuration change.
 
@@ -15,7 +15,7 @@ Use the graphical user's terminal on a trusted LAN. The host needs an approved i
 
 On the host, create a one-time invitation for the viewer's address. With a Windows host select a **GPU H.264** profile. JPEG fallback and HEVC are unavailable on this viewer. The Linux host uses H.264 automatically.
 
-Run `./LanShare.Linux view HOST_PRIVATE_IP --software`. Paste the invitation at the prompt. Leave the terminal open and press Ctrl+C there to disconnect. The viewer passes complete pictures to the decoder in order. A one-frame queue after decoding discards late presentations. See [GStreamer appsrc](https://gstreamer.freedesktop.org/documentation/app/appsrc.html) and [waylandsink](https://gstreamer.freedesktop.org/documentation/waylandsink/index.html).
+Run `./Arcsec.Linux view HOST_PRIVATE_IP --software`. Paste the invitation at the prompt. Leave the terminal open and press Ctrl+C there to disconnect. The viewer passes complete pictures to the decoder in order. A one-frame queue after decoding discards late presentations. See [GStreamer appsrc](https://gstreamer.freedesktop.org/documentation/app/appsrc.html) and [waylandsink](https://gstreamer.freedesktop.org/documentation/waylandsink/index.html).
 
 ## Requirements
 
@@ -32,4 +32,4 @@ The stream carries SDR H.264 4:2:0 at up to 1920 × 1080 and approximately 60 fp
 
 ## Build from source
 
-Install the .NET 10 SDK, a C11 compiler, make, pkg-config, and development files for libportal and gstreamer-app-1.0. Run `make -C Linux` from the repository root. The local build in `Linux/bin/lan-share` uses the installed .NET 10 runtime. Run the common tests with `dotnet run --project Tests/LanShare.Tests.csproj -c Release`.
+Install the .NET 10 SDK, a C11 compiler, make, pkg-config, and development files for libportal and gstreamer-app-1.0. Run `make -C Linux` from the repository root. The local build in `Linux/bin/arcsec` uses the installed .NET 10 runtime. Run the common tests with `dotnet run --project Tests/Arcsec.Tests.csproj -c Release`.

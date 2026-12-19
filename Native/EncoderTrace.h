@@ -123,13 +123,13 @@ public:
     }
     static std::unique_ptr<EncoderTrace> Open(ID3D11Device* device, ID3D11DeviceContext* context, bool wgc) {
         wchar_t dir[MAX_PATH], path[MAX_PATH];
-        const DWORD n = GetEnvironmentVariableW(L"LANSHARE_FRAME_TRACE_DIR", dir, MAX_PATH);
+        const DWORD n = GetEnvironmentVariableW(L"ARCSEC_FRAME_TRACE_DIR", dir, MAX_PATH);
         if (!n || n >= MAX_PATH) return {};
         std::unique_ptr<EncoderTrace> t(new (std::nothrow) EncoderTrace);
         if (!t) return {};
         const auto stamp = Now();
         auto open = [&](const wchar_t* suffix, FILE** file) {
-            return _snwprintf_s(path, _countof(path), _TRUNCATE, L"%ls\\lan-share-%lu-%lld-%ls.csv", dir, GetCurrentProcessId(), stamp, suffix) > 0 &&
+            return _snwprintf_s(path, _countof(path), _TRUNCATE, L"%ls\\arcsec-%lu-%lld-%ls.csv", dir, GetCurrentProcessId(), stamp, suffix) > 0 &&
                 _wfopen_s(file, path, L"wb") == 0;
         };
         if (!open(L"inputs", &t->inputFile) || !open(L"packets", &t->packetFile) ||

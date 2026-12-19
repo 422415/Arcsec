@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 
-namespace LanShare;
+namespace Arcsec;
 
 internal sealed class PreviewSurface : PictureBox
 {

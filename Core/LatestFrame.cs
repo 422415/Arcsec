@@ -1,4 +1,4 @@
-namespace LanShare;
+namespace Arcsec;
 
 /// <summary>Owns at most one undrawn frame and releases it when superseded.</summary>
 public sealed class LatestFrame<T> : IDisposable where T : class, IDisposable

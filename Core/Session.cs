@@ -8,9 +8,9 @@ using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
-namespace LanShare;
+namespace Arcsec;
 
-[EventSource(Name = "LanShare-Video")]
+[EventSource(Name = "Arcsec-Video")]
 internal sealed class VideoTrace : EventSource
 {
     internal static readonly VideoTrace Log = new();

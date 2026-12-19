@@ -1,6 +1,6 @@
 using System.IO.Compression;
 
-namespace LanShare;
+namespace Arcsec;
 
 internal static class StillText
 {

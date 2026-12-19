@@ -1,4 +1,4 @@
-package org.lanshare.viewer;
+package org.arcsec.viewer;
 
 import android.content.Context;
 import android.graphics.*;
@@ -7,7 +7,7 @@ import android.widget.*;
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import static org.lanshare.viewer.Style.*;
+import static org.arcsec.viewer.Style.*;
 
 final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, Playback.Display {
     private final SurfaceView surface;
