@@ -5,12 +5,18 @@
 *.suo
 
 /native-build/
+/publish/
 /release/
 /package/
 /package-*/
 *.exe
 *.dll
 *.pdb
+*.obj
+*.lib
+*.exp
+*.apk
+*.log
 *.zip
 
 .env
@@ -19,5 +25,7 @@
 *.pem
 *.pfx
 *.p12
+*.keystore
+*.jks
 paired-host.txt
 paired-viewer.txt

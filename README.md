@@ -1,6 +1,16 @@
-# LAN Share
+# Arcsec
 
-LAN Share 0.50.0 preview connects a Windows host to another Windows PC or the [Android viewer](Android/README.md) on a trusted local network. A paired Android phone can also connect through the Internet. Install the same preview on both Windows PCs for nearby pairing. The experimental [Linux desktop app](Linux/README.md) supports one-time invitations for viewing only.
+Arcsec streams a Windows desktop to another PC or an Android phone. Pair on a trusted local network, then reconnect from a saved phone over the Internet. The Android viewer supports H.264 and HEVC, encrypted direct UDP video, and relay recovery. Automatic quality adjusts the stream as network conditions change.
+
+The Windows **0.50.0** and Android **0.36.0** previews still display **LAN Share**. The instructions below use the names shown in those builds.
+
+| Platform | Get started | Build |
+| --- | --- | --- |
+| Windows host and viewer | [Connect two PCs](#connect-two-windows-pcs) | [Build and test](#build-and-test) |
+| Android viewer | [Pair a phone](Android/README.md#first-connection) · [Connect over the Internet](Android/README.md#away-from-home) | [Build the APK](Android/README.md#build-on-windows) |
+| Linux desktop preview | [Use a one-time, view-only invitation](Linux/README.md#run-a-session) | [Build from source](Linux/README.md#build-from-source) |
+
+For streaming settings, see [Automatic video quality](#automatic-video-quality) and [Checking responsiveness](#checking-responsiveness).
 
 ## Connect two Windows PCs
 
@@ -245,3 +255,7 @@ Run `cl` from a Visual Studio Developer PowerShell targeting the same architectu
 The DesktopScroll test uses a D3D11 GPU with support for BGRA typed stores and AYUV video processing. It checks generated images offscreen. It does not open a network session or capture any desktop.
 
 The protocol test uses a private IPv4 address on the test machine and requires TCP 49321 to be free. It supplies synthetic frame bytes and a test input handler, so it can exercise pairing, approval, codec switching, control, and revocation without capturing a screen or sending input to Windows. Verify actual encoding and decoding on your Windows PCs. Production rollout would also require signing, an update process, and compatibility testing on the target Windows builds.
+
+## Acknowledgments
+
+Arcsec builds on Jon Perfetti’s original LAN Share 0.7.0 source. The [temporary display implementation](Native/TemporaryDisplay.h) includes Nguyen Duy’s copyright and redistribution notice.

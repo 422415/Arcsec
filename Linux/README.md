@@ -1,4 +1,4 @@
-# Linux desktop preview
+# Arcsec for Linux
 
 Share one monitor from an attended Wayland session or view an H.264 stream on a Wayland desktop. Both directions are **view only**. They use a single invitation and the same private IPv4, certificate pinning, TLS framing and frame size limits as Windows. The Linux app cannot send or grant input control, reconnect unattended or start a virtual monitor.
 

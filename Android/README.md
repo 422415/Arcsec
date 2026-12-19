@@ -1,6 +1,6 @@
-# LAN Share for Android
+# Arcsec for Android
 
-A native viewer for Android 12 and newer. Use it with the LAN Share 0.50.0 Windows host. Pair on a trusted private LAN. An optional Internet preview lets a saved phone connect from another network. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. The 0.36.0 viewer and 0.50.0 Windows host still appear as **LAN Share**. Pair on a trusted private LAN. An optional Internet preview lets a saved phone connect from another network. Audio is unavailable.
 
 ## Updating
 
