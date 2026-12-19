@@ -1,0 +1,458 @@
+namespace LanShare;
+
+public readonly record struct VideoDelivery(FrameCodec Codec, TimeSpan WriteTime, int? PendingFrames,
+    TimeSpan? ReceiptTime = null)
+{
+    public bool AcceptsSparseVideo { get; init; }
+    public bool AcceptsMixedText { get; init; }
+    public bool AcceptsLargeMixedText { get; init; }
+    public bool AcceptsScroll { get; init; }
+    public TimeSpan? BaselineReceiptTime { get; init; }
+    public TimeSpan? LatestReceiptTime { get; init; }
+    public TimeSpan? OldestPendingAge { get; init; }
+    public uint ReceiptNumber { get; init; }
+    public TimeSpan PacingTime { get; init; }
+    public int PictureBytes { get; init; }
+    public int WireBytes { get; init; }
+    public TimeSpan SendInterval { get; init; }
+    public bool WaitedForRoom { get; init; }
+    public bool RelayFallback { get; init; }
+    public bool DirectMedia { get; init; }
+}
+
+/// <summary>Adjusts encoding targets from delivery pressure without counting stationary content as low bandwidth.</summary>
+public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
+{
+    public const int InitialBitrateMbps = 16;
+    public const int InternetStartupMbps = 3;
+    public const int InternetBitrateMbps = 5;
+    public const int MaximumBitrateMbps = 36;
+    public const int MinimumBitrateMbps = 3;
+    private const int EmergencyBitrateMbps = 2;
+    private const double FullSizeHevcFloorMbps = 1.5;
+    internal const int RisingDelayMs = 25;
+    private const int WindowSize = 12;
+    private int framesMeasured, congested, blocked, clear, clearReceipts, stableWindows, congestedWindows;
+    private int risingDelay, backoffPictures, stalledPictures;
+    private bool queueGrew;
+    private int recentOutage;
+    private bool inOutage, cautiousIncrease;
+    private FrameCodec? previousCodec;
+    public bool CanAdjustBitrate { get; private set; } = true;
+
+    public bool ReducedResolution { get; private set; }
+    public int FramesPerSecond { get; private set; } = profile.FramesPerSecond;
+    public double BitrateMbps { get; private set; } = internet ? InternetStartupMbps : profile.Bitrate / 1_000_000;
+    private long windowBytes, windowWireBytes;
+    private double windowSeconds, fullSizeMbps, overheadMbps;
+    private bool onBackup, wasDirect;
+    private int hevcSlowWindows, hevcRetryPictures, hevcHandoffs;
+    public bool PreferAvc { get; private set; }
+    private double returnMbps;
+    private int relayPictures;
+    private uint lastReceipt;
+    private int? jpegQuality;
+    public int JpegQuality => jpegQuality ?? (int)profile.JpegQuality;
+
+    // Capability belongs to this encoder. Keep the current frame limit on a
+    // codec switch, but discard any target the previous encoder rejected.
+    public void EncoderStarted(double bitrateMbps, bool canAdjustBitrate)
+    {
+        BitrateMbps = bitrateMbps;
+        CanAdjustBitrate = canAdjustBitrate;
+    }
+
+    public void UseFrameRateOnly() => CanAdjustBitrate = false;
+
+    public void Observe(VideoDelivery delivery)
+    {
+        int fpsLimit = profile.UseGpu && delivery.Codec == FrameCodec.Jpeg ? 20 : profile.FramesPerSecond;
+        int jpegLimit = profile.UseGpu ? 92 : Math.Min(94, (int)profile.JpegQuality + 4);
+        if (delivery.Codec != previousCodec)
+        {
+            if (previousCodec is FrameCodec.H264 or FrameCodec.Hevc444 or FrameCodec.Hevc420 && delivery.Codec == FrameCodec.Jpeg)
+                jpegQuality = 88;
+            if (delivery.Codec is not (FrameCodec.H264 or FrameCodec.Hevc420)) ReducedResolution = false;
+            previousCodec = delivery.Codec;
+            clearReceipts = 0;
+            risingDelay = backoffPictures = stalledPictures = 0;
+            recentOutage = 0;
+            inOutage = cautiousIncrease = false;
+            wasDirect = false;
+            returnMbps = 0;
+            FramesPerSecond = Math.Min(FramesPerSecond, fpsLimit);
+            framesMeasured = congested = blocked = clear = stableWindows = congestedWindows = 0;
+            windowBytes = 0;
+            fullSizeMbps = overheadMbps = 0;
+        }
+        bool preferMotion = fpsLimit >= 60 && delivery.Codec is FrameCodec.H264 or FrameCodec.Hevc420;
+        double period = 1000.0 / FramesPerSecond;
+        double write = delivery.WriteTime.TotalMilliseconds;
+        framesMeasured++;
+        double receipt = delivery.ReceiptTime?.TotalMilliseconds ?? 0;
+        if (internet && delivery.Codec is FrameCodec.H264 or FrameCodec.Hevc420)
+        {
+            // Only discount deliberate waits. Keep scheduler overruns,
+            // blocked writes, receipt delay and a full send window visible.
+            if (delivery.DirectMedia) write = Math.Max(0, write - delivery.PacingTime.TotalMilliseconds);
+            // Start a new budget at the first picture delivered on the relay.
+            // Keep the encoder and its reference chain alive across transitions.
+            bool fromDirect = wasDirect;
+            wasDirect = delivery.DirectMedia;
+            if (delivery.Codec == FrameCodec.Hevc420 && delivery.DirectMedia &&
+                hevcRetryPictures > 0 && --hevcRetryPictures == 0)
+                hevcHandoffs = 0;
+            if (onBackup != delivery.RelayFallback)
+            {
+                onBackup = delivery.RelayFallback;
+                hevcSlowWindows = 0;
+                if (onBackup && fromDirect && delivery.Codec == FrameCodec.Hevc420)
+                {
+                    // Two short detours can belong to the same radio stall.
+                    // Count them within one fixed window of direct motion.
+                    if (hevcHandoffs++ == 0) hevcRetryPictures = fpsLimit * 10;
+                    if (hevcHandoffs >= 3) PreferAvc = true;
+                }
+                clearReceipts = 0;
+                risingDelay = backoffPictures = stalledPictures = 0;
+                recentOutage = 0;
+                inOutage = cautiousIncrease = false;
+                framesMeasured = congested = blocked = clear = stableWindows = congestedWindows = 0;
+                windowBytes = 0;
+                fullSizeMbps = overheadMbps = 0;
+                if (onBackup)
+                {
+                    // During a short handoff use smaller pictures at the
+                    // current cadence. Start an untested relay conservatively.
+                    relayPictures = 1;
+                    returnMbps = fromDirect ? Math.Min(BitrateMbps, InternetBitrateMbps) : 0;
+                    if (CanAdjustBitrate)
+                    {
+                        // A 3 Mb/s cap does nothing on an already thin route.
+                        // Leave space for replay while the relay takes over.
+                        BitrateMbps = fromDirect && delivery.Codec == FrameCodec.Hevc420 && fpsLimit >= 50 &&
+                            BitrateMbps is > 1 and <= EmergencyBitrateMbps
+                            ? BitrateMbps - .25 : Math.Min(BitrateMbps, MinimumBitrateMbps);
+                    }
+                    if (!fromDirect || !CanAdjustBitrate) FramesPerSecond = Math.Min(FramesPerSecond, 30);
+                }
+                else
+                {
+                    if (!delivery.DirectMedia) FramesPerSecond = Math.Min(fpsLimit, 60);
+                    // A sustained HEVC detour invalidates the old quality
+                    // estimate even well past startup. Rebuild it on UDP.
+                    bool settling = delivery.DirectMedia && delivery.Codec == FrameCodec.Hevc420 &&
+                        fpsLimit >= 50 && relayPictures >= WindowSize;
+                    if (settling) recentOutage = 3 * fpsLimit;
+                    if (CanAdjustBitrate) BitrateMbps = !settling && relayPictures < 60 && returnMbps > 0
+                        ? returnMbps : Math.Min(BitrateMbps, InternetBitrateMbps);
+                }
+                lastReceipt = delivery.ReceiptNumber;
+                return;
+            }
+            if (onBackup) relayPictures++;
+
+            // Delay above this route's own floor indicates queue growth. A full
+            // send window also catches outages before the smoothed ACK catches up.
+            // Count each late receipt once. A single radio pause may otherwise
+            // show up in many successive samples of the moving average.
+            double sample = delivery.LatestReceiptTime?.TotalMilliseconds ?? receipt;
+            double extra = sample - (delivery.BaselineReceiptTime?.TotalMilliseconds ?? sample);
+            bool newReceipt = delivery.ReceiptNumber == 0 || delivery.ReceiptNumber != lastReceipt;
+            lastReceipt = delivery.ReceiptNumber;
+            bool directHevc = delivery.DirectMedia && delivery.Codec == FrameCodec.Hevc420 && fpsLimit >= 50;
+            double outageFloor = directHevc && !ReducedResolution ? FullSizeHevcFloorMbps : 1;
+            // At 60 fps two complete measurement windows cost 400 ms. When
+            // several more pictures than the route normally carries are in
+            // flight, act on two distinct late receipts or a full send window.
+            if (backoffPictures > 0) backoffPictures--;
+            bool stalled = false;
+            if (framesMeasured == 1) queueGrew = false;
+            if (delivery.DirectMedia && delivery.BaselineReceiptTime is { } floor && CanAdjustBitrate)
+            {
+                int inFlight = (int)Math.Ceiling(floor.TotalMilliseconds / period);
+                int queued = (delivery.PendingFrames ?? 0) - inFlight;
+                // When acknowledgments stop altogether the last sample still
+                // looks healthy. Act before the window fills, but only if the
+                // queue has grown and its oldest picture is overdue.
+                stalled = queued >= 3 && delivery.OldestPendingAge is { } age &&
+                    (age - floor).TotalMilliseconds >= Math.Max(35, 2 * period);
+                stalledPictures = stalled ? stalledPictures + 1 : 0;
+                if (newReceipt) risingDelay = extra >= RisingDelayMs && queued >= 2 ? risingDelay + 1 : 0;
+                if (risingDelay >= 2) queueGrew = true;
+                // A 200 ms radio pause can end between two congestion
+                // windows. Count distinct outages only after the queue drains.
+                // A wait can end with just one late ACK outstanding. Include
+                // the time we actually stopped sending in that case.
+                if (recentOutage > 0) recentOutage--;
+                double outageMs = Math.Max(90, 4 * period);
+                bool longWait = delivery.WaitedForRoom && (delivery.SendInterval - floor).TotalMilliseconds >= outageMs;
+                // A recovered queue can look clear by the end of this window.
+                // Test a smaller first increase after a direct HEVC stall.
+                if (directHevc && delivery.WaitedForRoom && delivery.SendInterval.TotalMilliseconds >= outageMs)
+                    cautiousIncrease = queueGrew = true;
+                if (queued <= 1 && newReceipt && !longWait) inOutage = false;
+                if (!inOutage && (longWait || (queued >= 4 && delivery.OldestPendingAge is { } oldest &&
+                    (oldest - floor).TotalMilliseconds >= outageMs)))
+                {
+                    // Full-size HEVC needs room for motion after a pause. Only
+                    // sustained congestion across windows can cut below this floor.
+                    if (recentOutage > 0 && backoffPictures == 0 &&
+                        BitrateMbps > outageFloor && BitrateMbps <= InternetBitrateMbps)
+                    {
+                        BitrateMbps = BitrateMbps > MinimumBitrateMbps
+                            ? Math.Max(MinimumBitrateMbps, BitrateMbps - 1)
+                            : Math.Max(outageFloor, BitrateMbps - .5);
+                        congestedWindows = 0;
+                        backoffPictures = FramesPerSecond;
+                    }
+                    inOutage = true;
+                    if (directHevc) cautiousIncrease = true;
+                    recentOutage = 3 * FramesPerSecond;
+                    stableWindows = 0;
+                }
+                // Keep early cuts at high rates. A single late burst
+                // should not undo a small quality increase.
+                bool urgent = stalled && (BitrateMbps >= 8 || stalledPictures >= 2);
+                // A first cut can leave a whole second of cooldown while the
+                // opening queue is still growing. Require distinct late ACKs
+                // and overdue pictures before going straight to the 1080p floor.
+                if (directHevc && !ReducedResolution && FramesPerSecond >= 50 &&
+                    delivery.ReceiptNumber > 0 && delivery.ReceiptNumber <= 2 * fpsLimit &&
+                    BitrateMbps is > FullSizeHevcFloorMbps and <= InternetStartupMbps &&
+                    newReceipt && risingDelay >= 4 && extra >= 3 * RisingDelayMs &&
+                    queued >= 4 && stalledPictures >= 2)
+                {
+                    BitrateMbps = FullSizeHevcFloorMbps;
+                    backoffPictures = FramesPerSecond;
+                    congestedWindows = stableWindows = 0;
+                }
+                else if (BitrateMbps > InternetBitrateMbps && backoffPictures == 0 &&
+                    (urgent || risingDelay >= 2 || (delivery.WaitedForRoom && queued >= 4 && stalled)))
+                {
+                    BitrateMbps = Math.Max(InternetBitrateMbps, Math.Floor(BitrateMbps * .75));
+                    backoffPictures = 60;
+                    risingDelay = stableWindows = 0;
+                }
+                else if (directHevc && FramesPerSecond >= 50 && backoffPictures == 0 &&
+                    BitrateMbps is > 1.25 and <= InternetBitrateMbps && queued >= 3)
+                {
+                    // At low rates require three distinct delayed receipts or
+                    // another growing queue shortly after a radio outage.
+                    bool pressure = BitrateMbps > EmergencyBitrateMbps
+                        ? !inOutage && (stalledPictures >= 2 || (newReceipt && risingDelay >= 2))
+                        : stalled && ((newReceipt && risingDelay >= 3) ||
+                            (recentOutage > 0 && !inOutage && stalledPictures >= 3));
+                    if (pressure)
+                    {
+                        // While the route is being established, a growing
+                        // queue plus overdue motion is stronger evidence than
+                        // a single slow decoder startup or a late receipt.
+                        bool opening = delivery.ReceiptNumber != 0 && delivery.ReceiptNumber <= fpsLimit * 10 &&
+                            stalledPictures >= 2 && BitrateMbps is > EmergencyBitrateMbps and <= InternetStartupMbps;
+                        BitrateMbps = opening ? Math.Max(EmergencyBitrateMbps, BitrateMbps - .75)
+                            : BitrateMbps - (BitrateMbps > 2.5 ? .5 : .25);
+                        backoffPictures = FramesPerSecond;
+                        // Give the new rate a full window before a further
+                        // reduction or resize can use the same evidence.
+                        congestedWindows = stableWindows = 0;
+                        queueGrew = true;
+                    }
+                }
+            }
+            if (delivery.WaitedForRoom || write >= period) blocked++;
+            if (delivery.WaitedForRoom || write >= period || (newReceipt && extra > 60 && (!delivery.DirectMedia || stalled || risingDelay > 0))) congested++;
+            else if (!stalled && delivery.ReceiptTime.HasValue && extra < 35 && write < period * 0.5)
+            {
+                clear++;
+                if (newReceipt && delivery.ReceiptNumber != 0) clearReceipts++;
+            }
+            if (framesMeasured == 1)
+            {
+                windowWireBytes = 0;
+                windowSeconds = 0;
+            }
+            windowBytes += delivery.PictureBytes;
+            windowWireBytes += delivery.WireBytes;
+            windowSeconds += delivery.SendInterval.TotalSeconds;
+            if (framesMeasured < WindowSize) return;
+            if (delivery.Codec == FrameCodec.Hevc420 && !PreferAvc)
+            {
+                // Count sustained transport backpressure, not a quiet desktop,
+                // the opening picture, or a lone delayed acknowledgement.
+                bool struggling = blocked >= 3 && windowSeconds > WindowSize / (fpsLimit * .6);
+                hevcSlowWindows = struggling ? hevcSlowWindows + 1 : 0;
+                // Give the direct encoder a chance to deliver at the lower
+                // target before committing to AVC for the rest of the call.
+                if (hevcSlowWindows >= 3 &&
+                    (!delivery.DirectMedia || !CanAdjustBitrate || BitrateMbps <= EmergencyBitrateMbps))
+                {
+                    PreferAvc = true;
+                    BitrateMbps = Math.Min(BitrateMbps, InternetStartupMbps);
+                    return;
+                }
+            }
+            // A pause or an idle desktop must not look like cheap 1080p.
+            // Price full-size motion at the last sustained delivery rate,
+            // including parity, retransmissions and tagged relay copies.
+            bool measured = delivery.DirectMedia && windowWireBytes > 0 &&
+                windowSeconds * FramesPerSecond is >= 10.5 and <= 14.4;
+            double wireMbps = measured ? windowWireBytes * 8e-6 / windowSeconds : 0;
+            if (measured)
+            {
+                double overhead = Math.Max(0, windowWireBytes - windowBytes) * 8e-6 / windowSeconds;
+                overheadMbps = overheadMbps == 0 ? overhead : .75 * overheadMbps + .25 * overhead;
+                if (!ReducedResolution && FramesPerSecond >= 50 && blocked <= 1 && clearReceipts >= 6)
+                    fullSizeMbps = fullSizeMbps == 0 ? wireMbps : .75 * fullSizeMbps + .25 * wireMbps;
+            }
+            bool busy = windowBytes * 8 * FramesPerSecond >= BitrateMbps * 650_000 * WindowSize;
+            if (blocked >= 3 || congested >= 6)
+            {
+                stableWindows = 0;
+                congestedWindows++;
+                // Require sustained pressure across windows. Exhaust the rate
+                // budget first. Only persistent backpressure costs motion.
+                int minimum = delivery.DirectMedia ? 1 : MinimumBitrateMbps;
+                bool keepSize = delivery.DirectMedia && !ReducedResolution &&
+                    fullSizeMbps is > 0 and <= EmergencyBitrateMbps;
+                int pressureWindows = keepSize && BitrateMbps == MinimumBitrateMbps ? 3 : 2;
+                // Evaluate the cheaper full-size stream before paying for
+                // an encoder restart and a new set of parameter frames.
+                // HEVC can still carry full-size motion below 2 Mb/s.
+                // Try the cheaper tiers before reopening the encoder.
+                if (CanAdjustBitrate && delivery.DirectMedia && !ReducedResolution && !keepSize &&
+                    BitrateMbps <= (directHevc ? FullSizeHevcFloorMbps : EmergencyBitrateMbps) && congestedWindows >= pressureWindows)
+                {
+                    ReducedResolution = true;
+                    fullSizeMbps = 0;
+                }
+                if (CanAdjustBitrate && BitrateMbps > minimum && congestedWindows >= pressureWindows)
+                {
+                    if (BitrateMbps > MinimumBitrateMbps)
+                        BitrateMbps = Math.Max(MinimumBitrateMbps, Math.Floor(BitrateMbps * (congested >= 10 ? .5 : .75)));
+                    else if (BitrateMbps > EmergencyBitrateMbps)
+                    {
+                        // Reducing dimensions can increase the encoder's output.
+                        // Leave room for the observed transport cost at either size.
+                        double budget = keepSize ? fullSizeMbps : EmergencyBitrateMbps;
+                        BitrateMbps = Math.Max(minimum, Math.Round((budget - overheadMbps) * 4) / 4);
+                    }
+                    else
+                        BitrateMbps = Math.Max(minimum, BitrateMbps - (blocked >= 6 || congested >= 10 ? .5 : .25));
+                    congestedWindows = 0;
+                }
+                else if (blocked >= 2 && congestedWindows >= 3)
+                {
+                    FramesPerSecond = Math.Max(Math.Min(fpsLimit, onBackup ? 15 : 30), FramesPerSecond * 3 / 4);
+                    congestedWindows = 0;
+                }
+            }
+            else
+            {
+                congestedWindows = 0;
+                // Below the normal range, restore quality only after fresh
+                // receipts show the route has drained at the current cadence.
+                bool restoring = delivery.DirectMedia && (ReducedResolution || BitrateMbps < MinimumBitrateMbps);
+                bool drained = blocked <= (restoring ? 1 : 0) && clearReceipts >= 6 &&
+                    delivery.BaselineReceiptTime is { } baseline && extra < 35 &&
+                    delivery.PendingFrames <= Math.Ceiling(baseline.TotalMilliseconds / period) + (restoring ? 2 : 1);
+                // Do not raise the rate while recovery traffic alone
+                // pushes the stream materially over its current budget.
+                bool starting = delivery.DirectMedia && BitrateMbps is >= InternetStartupMbps and < InternetBitrateMbps;
+                bool canProbe = restoring ? drained : starting && FramesPerSecond == fpsLimit
+                    ? drained && measured && (busy || wireMbps >= 1)
+                    : busy || FramesPerSecond < fpsLimit;
+                if (measured && overheadMbps > .2 * BitrateMbps && wireMbps > BitrateMbps)
+                    canProbe = false;
+                // A pair of late, queued ACKs can drain before the last
+                // sample. Rebuild confidence before the next HEVC rate probe.
+                if (delivery.Codec == FrameCodec.Hevc420 && FramesPerSecond == fpsLimit &&
+                    (queueGrew || (directHevc && recentOutage > 0 && BitrateMbps >= outageFloor)))
+                    stableWindows = 0;
+                else if (clear >= (restoring ? 8 : 9) && blocked <= 1 && canProbe) stableWindows++;
+                else stableWindows = restoring ? Math.Max(0, stableWindows - 1) : 0;
+                if (FramesPerSecond < fpsLimit)
+                {
+                    if (delivery.DirectMedia ? stableWindows >= 1 && drained : stableWindows >= 2)
+                    {
+                        FramesPerSecond = Math.Min(fpsLimit, FramesPerSecond + (delivery.DirectMedia ? 10 : 15));
+                        stableWindows = 0;
+                    }
+                }
+                else if (CanAdjustBitrate && restoring && drained && stableWindows >= 4 &&
+                    (recentOutage == 0 || (BitrateMbps < outageFloor && backoffPictures == 0)))
+                {
+                    // Restore HEVC at the proven rate. Avoid raising the
+                    // target and sending a full-size keyframe together.
+                    if (directHevc && ReducedResolution && BitrateMbps >= EmergencyBitrateMbps &&
+                        measured && blocked == 0 && extra < RisingDelayMs)
+                        ReducedResolution = false;
+                    else
+                    {
+                        BitrateMbps += cautiousIncrease || BitrateMbps < EmergencyBitrateMbps ? .25 : .5;
+                        cautiousIncrease = false;
+                        if (BitrateMbps >= 4) ReducedResolution = false;
+                    }
+                    stableWindows = 0;
+                }
+                else if (CanAdjustBitrate && !ReducedResolution && recentOutage == 0)
+                {
+                    // Keep the same clear-route climb from 3 to 5 Mb/s, with
+                    // a smaller change while the first HEVC frames settle.
+                    bool halfStep = starting && delivery.Codec == FrameCodec.Hevc420 && fpsLimit >= 50;
+                    if (stableWindows >= (halfStep ? 5 : 10))
+                    {
+                        double step = halfStep ? .5 : 1;
+                        BitrateMbps = Math.Min(12, BitrateMbps + (cautiousIncrease ? step / 2 : step));
+                        cautiousIncrease = false;
+                        stableWindows = 0;
+                    }
+                }
+            }
+            framesMeasured = congested = blocked = clear = clearReceipts = 0;
+            windowBytes = 0;
+            return;
+        }
+        // A viewer may send its receipt only after decode. A high round trip
+        // alone is not evidence that the sender cannot sustain the cadence.
+        if (write >= period || delivery.PendingFrames >= 9) blocked++;
+        if (write >= period * 0.55 || delivery.PendingFrames >= 7 || receipt >= Math.Max(65, period * 2.6))
+            congested++;
+        else if (write < period * 0.20 && (delivery.PendingFrames is null or <= 4)
+            && receipt < Math.Max(40, period * 1.8))
+            clear++;
+
+        if (framesMeasured < WindowSize) return;
+        if (congested >= 4)
+        {
+            stableWindows = 0;
+            bool exhausted = !CanAdjustBitrate || BitrateMbps <= MinimumBitrateMbps;
+            congestedWindows = !preferMotion || (exhausted && blocked >= 4) ? congestedWindows + 1 : 0;
+            if (delivery.Codec != FrameCodec.Jpeg && CanAdjustBitrate)
+                BitrateMbps = Math.Max(MinimumBitrateMbps, Math.Floor(BitrateMbps * .75));
+            if (delivery.Codec == FrameCodec.Jpeg)
+                jpegQuality = Math.Max(42, JpegQuality - 7);
+            if (congestedWindows >= 2 || (!preferMotion && delivery.Codec != FrameCodec.Jpeg && !CanAdjustBitrate))
+            {
+                FramesPerSecond = Math.Max(Math.Min(8, fpsLimit), FramesPerSecond * 4 / 5);
+                if (preferMotion) congestedWindows = 0;
+            }
+        }
+        else
+        {
+            congestedWindows = 0;
+            stableWindows = clear >= 10 ? stableWindows + 1 : 0;
+            if (stableWindows >= 3)
+            {
+                if (FramesPerSecond < fpsLimit)
+                    FramesPerSecond = Math.Min(fpsLimit, FramesPerSecond + 3);
+                else if (delivery.Codec != FrameCodec.Jpeg && CanAdjustBitrate)
+                    BitrateMbps = Math.Min(MaximumBitrateMbps, BitrateMbps + 3);
+                else if (delivery.Codec == FrameCodec.Jpeg)
+                    jpegQuality = Math.Min(jpegLimit, JpegQuality + 3);
+                stableWindows = 0;
+            }
+        }
+        framesMeasured = congested = blocked = clear = 0;
+    }
+}
