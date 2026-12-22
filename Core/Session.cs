@@ -905,11 +905,16 @@ public static class Session
                         // After the ordinary probes, a missing ACK can leave both
                         // sides waiting. Budget one independent picture per real
                         // high-water mark, leaving the reference window intact.
+                        // At high rates an ordinary burst can already fill 192 KiB.
+                        // Only a signed repeat after a stall can use extra room for
+                        // the last in-flight picture and the 32 KiB IDR reserve.
+                        bool quietRepeat = received == repeatThrough && oldest >= 150;
+                        int recoveryLimit = quietRepeat && targetMbps >= 7 ? 256 * 1024 : 192 * 1024;
                         stallProbe = !directProbe && motion && Video is not null &&
                             currentCodec == FrameCodec.Hevc420 && targetMbps >= 1 &&
                             progressAt != 0 && received >= fps && received > Math.Max(stallProbeThrough, replacedThrough) &&
                             Pending is >= 5 and <= 12 && sent - received < DirectVideo.Window - 1 &&
-                            outstanding + 32 * 1024 <= Math.Min(192 * 1024, Math.Max(64 * 1024, targetMbps * 125 * 300)) &&
+                            outstanding + 32 * 1024 <= Math.Min(recoveryLimit, Math.Max(64 * 1024, targetMbps * 125 * 300)) &&
                             (lastRefresh == 0 || Stopwatch.GetElapsedTime(lastRefresh).TotalSeconds >= 2);
                         // Before the first new relay receipt, allow one spaced
                         // successor for the whole detour. Replayed UDP receipts
@@ -949,7 +954,7 @@ public static class Session
                                 interval = 200;
                                 // A repeated arrival can shorten only this already
                                 // budgeted IDR. It grants no credit or fresh RTT.
-                                if (resumed || (received == repeatThrough && oldest >= 150)) interval = 0;
+                                if (resumed || quietRepeat) interval = 0;
                                 else if (healthyBeforeGap && targetMbps >= 2)
                                 {
                                     interval = Math.Clamp((int)Math.Ceiling(2 * feedback + 1000.0 / fps), 110, 200);

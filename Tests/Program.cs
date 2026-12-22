@@ -484,7 +484,7 @@ using Arcsec;
 
     // Picture 29130 stalled at 4.5 Mb/s with ten unacknowledged pictures.
     int stallRefreshes = 0;
-    Session.VideoReceipts StalledWindow(int feedbackMs = 40, int ageMs = 333)
+    Session.VideoReceipts StalledWindow(int feedbackMs = 40, int ageMs = 333, int pictureBytes = 6000)
     {
         var window = new Session.VideoReceipts(true, direct) {
             RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => stallRefreshes++
@@ -492,7 +492,7 @@ using Arcsec;
         for (uint id = 1; id <= 70; id++)
         {
             window.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency * (id <= 60 ? feedbackMs : ageMs) / 1000, FrameCodec.Hevc420);
-            window.RecordSize(6000);
+            window.RecordSize(pictureBytes);
             if (id <= 60) window.Received(id, true);
         }
         return window;
@@ -600,6 +600,26 @@ using Arcsec;
         quietWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60 &&
         !quietWindow.RecentProgress, "a late arrival repeat spends only the reserved IDR, without advancing feedback");
     Console.WriteLine("PASS adaptive HEVC recovery and send-window wake reasons at 4.5 Mb/s");
+
+    var fastWindow = StalledWindow(pictureBytes: 20_000);
+    fastWindow.RequestRepair(0);
+    slot = fastWindow.WaitForRoomAsync(tx, 60, 10, null, timeout.Token).AsTask();
+    await Task.Delay(90, timeout.Token);
+    Check(!slot.IsCompleted, "ordinary high-rate traffic keeps the original cap");
+    direct.RepeatedArrival!(60);
+    Check(!await slot.WaitAsync(TimeSpan.FromMilliseconds(100)) && stallRefreshes == 7 &&
+        fastWindow.LastRoomExit == Session.VideoReceipts.RoomExit.StallProbe,
+        "a confirmed high-rate stall retains room for one independent picture");
+    var overBudget = StalledWindow(pictureBytes: 24_000);
+    overBudget.RequestRepair(0);
+    await Task.Delay(90, timeout.Token);
+    direct.RepeatedArrival!(60);
+    slot = overBudget.WaitForRoomAsync(tx, 60, 10, null, timeout.Token).AsTask();
+    await Task.Delay(20, timeout.Token);
+    Check(!slot.IsCompleted && stallRefreshes == 7, "a repeat cannot exceed the recovery budget");
+    overBudget.Received(70, true);
+    Check(!await slot, "real progress opens the high-rate window");
+    Console.WriteLine("PASS bounded high-rate HEVC recovery after a repeated arrival");
 
     var group = new Session.VideoReceipts(true, direct) {
         RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => { }
