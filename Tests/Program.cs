@@ -475,6 +475,35 @@ using Arcsec;
     Check(!slot.IsCompleted, "a duplicate ACK cannot renew the spaced successor");
     slowWindow.Received(72, true);
     Check(!await slot, "the recovery window still drains on real feedback");
+    var probedWindow = StalledWindow(feedbackMs: 55, ageMs: 80);
+    foreach (int bytes in new[] { 18000, 6000 })
+    {
+        Check(!await probedWindow.WaitForRoomAsync(tx, 60, 4, null, timeout.Token) &&
+            probedWindow.LastRoomExit == Session.VideoReceipts.RoomExit.Probe, "space ordinary probes before a refresh");
+        probedWindow.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+        probedWindow.RecordSize(bytes);
+    }
+    elapsed.Restart();
+    Check(!await probedWindow.WaitForRoomAsync(tx, 60, 4, null, timeout.Token) &&
+        elapsed.ElapsedMilliseconds is >= 65 and < 120 && stallRefreshes == 4 &&
+        probedWindow.LastRoomExit == Session.VideoReceipts.RoomExit.StallProbe &&
+        probedWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60,
+        "count both probe waits toward the HEVC refresh deadline without advancing the ACK");
+    var fullWindow = StalledWindow(feedbackMs: 55);
+    await Task.Delay(65);
+    elapsed.Restart();
+    Check(!await fullWindow.WaitForRoomAsync(tx, 60, 4, null, timeout.Token) &&
+        elapsed.ElapsedMilliseconds is >= 65 and < 120 && stallRefreshes == 5 &&
+        fullWindow.LastRoomExit == Session.VideoReceipts.RoomExit.StallProbe &&
+        fullWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60,
+        "credit ACK silence when the full HEVC window leaves no room for ordinary probes");
+    var reducedWindow = StalledWindow();
+    reducedWindow.Received(64, true);
+    elapsed.Restart();
+    Check(!await reducedWindow.WaitForRoomAsync(tx, 44, 1, null, timeout.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(700)) &&
+        elapsed.ElapsedMilliseconds >= 250 && reducedWindow.LastRoomExit == Session.VideoReceipts.RoomExit.Probe &&
+        reducedWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 64 && stallRefreshes == 5,
+        "probe a blocked low-rate HEVC window without forcing a keyframe or advancing the ACK");
     Console.WriteLine("PASS adaptive HEVC recovery and send-window wake reasons at 4.5 Mb/s");
 
     var group = new Session.VideoReceipts(true, direct) {
@@ -563,6 +592,16 @@ using Arcsec;
     Check(!slot.IsCompleted, "reduced cadence cannot probe twice without feedback");
     group.Received(37, true);
     Check(!await slot, "feedback releases the reduced cadence window");
+
+    for (int i = 6; i > 0; --i)
+    {
+        group.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency * i / 40, FrameCodec.Hevc420);
+        group.RecordSize(1500);
+    }
+    elapsed.Restart();
+    Check(!await group.WaitForRoomAsync(tx, 40, 1, null, timeout.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(500))
+        && elapsed.ElapsedMilliseconds is >= 15 and < 160 && group.LastRoomExit == Session.VideoReceipts.RoomExit.Probe,
+        "probe six small HEVC pictures at 40 fps before the delayed feedback timeout");
 
     using var retry = new DirectRetry();
     var detour = new Session.VideoReceipts(true, null) {

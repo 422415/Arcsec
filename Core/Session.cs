@@ -769,11 +769,11 @@ public static class Session
                         bool probeGroup = full && Video is not null && CanRefresh && currentCodec == FrameCodec.Hevc420 &&
                             fps >= 50 && firstPicture == 1 && received == 0 && sent is >= 5 and < 12 &&
                             oldest + probeMs < 300 && withProbe <= Math.Min(96_000, targetMbps * 125 * 250);
-                        // A 60 -> 45 fps step can age a small group past the
+                        // At 40 to 49 fps a small group can age past the
                         // ACK deadline. Let one successor elicit feedback,
                         // reserving the refresh slot and pricing its bytes.
                         if (full && Video is not null && CanRefresh && currentCodec == FrameCodec.Hevc420 &&
-                            fps is >= 45 and < 50 && targetMbps is >= 1 and <= 2 &&
+                            fps is >= 40 and < 50 && targetMbps is >= 1 and <= 2 &&
                             baselineMs.HasValue && progressAt != 0 && extraPictures == 0 &&
                             Pending is >= 5 and <= 8 && sent - received < DirectVideo.Window - 1 &&
                             oldest + probeMs < 220 && withProbe <= targetMbps * 125 * 200)
@@ -833,9 +833,12 @@ public static class Session
                         bool detour = Video is null && suspended is not null && firstRelay > 1 &&
                             received <= startupThrough;
                         feedbackMark = detour ? startupThrough : received;
+                        // Auto quality can drop below 50 fps while UDP still has
+                        // stale ACKs. Keep the single delayed probe on thin links.
                         feedbackProbe = !directProbe && !relayProbe && !stallProbe && CanRefresh &&
-                            currentCodec == FrameCodec.Hevc420 && fps >= 50 && targetMbps >= 1 &&
-                            received >= fps && feedbackMark > feedbackProbeThrough &&
+                            currentCodec == FrameCodec.Hevc420 && targetMbps >= 1 &&
+                            (fps >= 50 || (Video is not null && fps >= 30 && targetMbps <= 2)) &&
+                            received >= Math.Max(fps, 50) && feedbackMark > feedbackProbeThrough &&
                             ((detour && Pending is 5 or 6) || (progressAt != 0 && received > replacedThrough)) &&
                             sent - received < DirectVideo.Window - 1 &&
                             (Video is not null
@@ -862,7 +865,17 @@ public static class Session
                                 interval = 200;
                                 if (resumed) interval = 0;
                                 else if (healthyBeforeGap && targetMbps >= 2)
+                                {
                                     interval = Math.Clamp((int)Math.Ceiling(2 * feedback + 1000.0 / fps), 110, 200);
+                                    // The window can fill before both ordinary probes fit.
+                                    // Credit at most their 20 + 40 ms of ACK silence before
+                                    // this wait. Still leave a feedback trip and a frame.
+                                    if ((Pending >= 10 || extraPictures >= 2) && targetMbps <= VideoAdaptation.InternetBitrateMbps)
+                                    {
+                                        int credit = (int)Math.Clamp(Stopwatch.GetElapsedTime(progressAt, probeStart).TotalMilliseconds, 0, 60);
+                                        interval = Math.Max(interval - credit, (int)Math.Ceiling(feedback + 1000.0 / fps));
+                                    }
+                                }
                             }
                             delay = Math.Max(0, interval - (int)Stopwatch.GetElapsedTime(probeStart).TotalMilliseconds);
                         }
