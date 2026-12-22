@@ -6,6 +6,25 @@ import java.util.*;
 import javax.net.ssl.*;
 
 public class CheckNight {
+    static void checkCopyTrial() throws Exception {
+        try(var session=new LanSession();
+            var udp=new DatagramSocket(new InetSocketAddress(InetAddress.getLoopbackAddress(),0));
+            var path=new DirectVideo(udp,new byte[76],1)){
+            udp.setSoTimeout(20); // Same starting socket timeout as the route handshake.
+            session.configureTrial(560,false);
+            if(session.skipRelayCopies || !session.spaceUnusedCopies)throw new AssertionError("Built-in profile changed");
+            session.configureTrial(560,true);
+            path.fastRepair=path.hevc=true;
+            if(path.read(2,session)!=null || path.copyRequests!=0 || session.skippedCopyRequests!=1 ||
+                session.awaitingCopy() || session.fasterSettle || session.spaceUnusedCopies)
+                throw new AssertionError("No-copy trial failed to hand off after silence");
+            session.configureTrial(570,true);
+            if(session.skipRelayCopies || session.fasterSettle || session.spaceUnusedCopies)
+                throw new AssertionError("Control must restore optional copies with identical pacing");
+        }
+        System.out.println("PASS optional copies suppressed once during UDP silence, full handoff still due");
+    }
+
     static void checkRenderTiming(){
         Diagnostics log=new Diagnostics();
         long first=System.nanoTime()/1000*1000;
@@ -95,6 +114,7 @@ public class CheckNight {
         }
     }
     public static void main(String[] args) throws Exception {
+        checkCopyTrial();
         if(args.length==2){
             // A disposable iroh peer gives the test the port and TLS pin over stdin.
             String[] local=new BufferedReader(new InputStreamReader(System.in)).readLine().split(" ");

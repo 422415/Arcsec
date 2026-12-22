@@ -50,7 +50,16 @@ final class LanSession implements Closeable {
     private volatile long backupDelay;
     private static final long UNUSED_COPY_PAUSE=60_000_000_000L;
     private long backupBackoff,nextBackupProbe;
-    boolean spaceUnusedCopies,fasterSettle;
+    boolean spaceUnusedCopies,fasterSettle,skipRelayCopies;
+    int skippedCopyRequests;
+
+    void configureTrial(int profile,boolean savedRenderer){
+        // Only the separate saved-PC renderer participates. Both comparison
+        // arms use the original pacing and the same normal route handoff.
+        skipRelayCopies=savedRenderer && profile==560;
+        spaceUnusedCopies=!skipRelayCopies && (profile==530 || profile==540 || profile==560);
+        fasterSettle=profile==540 || profile==550;
+    }
     private final byte[][] copies=new byte[6][];
     private int copiesReady,copyId;
     private volatile boolean readingCopy;

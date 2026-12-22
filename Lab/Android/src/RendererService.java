@@ -34,8 +34,7 @@ public final class RendererService extends Service {
             LanSession session=new LanSession();
             // Profiles use the original experiment IDs. The actual bound
             // renderer version stays constant when switching built-in trials.
-            session.spaceUnusedCopies=profile==530 || profile==540 || profile==560;
-            session.fasterSettle=profile==540 || profile==550;
+            session.configureTrial(profile,!RendererBuild.BUNDLED && address.startsWith("lab:"));
             if(RendererBuild.BUNDLED || address.startsWith("lab:"))
                 session.log.event((RendererBuild.BUNDLED?"Built-in":"Renderer "+RendererBuild.CODE)+" profile "+profile);
             refresh=period;
@@ -115,7 +114,11 @@ public final class RendererService extends Service {
         data.putLong("worst",stats.worst);
         data.putLong("span",stats.span);
         data.putIntArray("latency",stats.latency);
-        data.putString("report",session.log.report());
+        String report=session.log.report();
+        if(!RendererBuild.BUNDLED && address.startsWith("lab:"))
+            report+="\nOptional relay copies "+(session.skipRelayCopies?"off":"on")+
+                    ", requests skipped "+session.skippedCopyRequests+", relay handoff enabled\n";
+        data.putString("report",report);
         try{progress.finished(data);}catch(RemoteException gone){/* Controller closed. */}
     }
 }

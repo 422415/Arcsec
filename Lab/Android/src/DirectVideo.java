@@ -73,7 +73,7 @@ final class DirectVideo implements Closeable {
         return m;
     }
 
-    private DirectVideo(DatagramSocket udp,byte[] offer,int path) throws GeneralSecurityException {
+    DirectVideo(DatagramSocket udp,byte[] offer,int path) throws GeneralSecurityException {
         this.udp=udp;
         feedback=mac(offer);
         repair=mac(offer);
@@ -976,6 +976,11 @@ final class DirectVideo implements Closeable {
                             probes!=null && probes.relayLagging(timing.started,now,later)){
                         if(!deferredCopy)copyDeferrals++;
                         deferredCopy=true;
+                    }else if(now<deadline && !quiet && session.skipRelayCopies){
+                        // Consume the opportunity once, without a TLS request,
+                        // UDP hint or grace period for an unrequested copy.
+                        askedRelay=true;
+                        session.skippedCopyRequests++;
                     }else if(now<deadline && !quiet && session.requestCopy(next,timing.started,
                             backupWait(later,picture!=null,0,delay),backoff,due,trial)){
                         askedRelay=true;
@@ -1064,7 +1069,7 @@ final class DirectVideo implements Closeable {
                     // deadline by the observed delay of a congested relay.
                     long grace=session.slowBackup()?180_000_000L:Math.max(180_000_000L,session.backupDelay()+80_000_000L);
                     deadline=now+grace;
-                }else if(!checkedRelay && askedRelay && !seenFragment && pending.isEmpty()){
+                }else if(!checkedRelay && askedRelay && !session.skipRelayCopies && !seenFragment && pending.isEmpty()){
                     // An empty reply with no video at all can mean the host
                     // is waiting for feedback. Skip the extra grace only if
                     // moving video stopped and TLS is still arriving on time.
