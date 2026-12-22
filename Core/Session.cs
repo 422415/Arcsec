@@ -216,7 +216,8 @@ public static class Session
                     Task Input(CancellationToken ct) => ReceiveInputAsync(tls, grant, requestJpeg, setHevc444,
                         allowLargeHevc444, receipts, () => Volatile.Write(ref viewerDrawsPointer, 1), ct, setHevc420);
                     if (direct?.Video is not null || retry is not null)
-                        await RunDuplexAsync(Input, ct => receipts.ProbeRelayAsync(tls, ct), token);
+                        await RunDuplexAsync(Input, ct => RunDuplexAsync(
+                            p => receipts.ProbeRelayAsync(tls, p), c => receipts.RunCopiesAsync(tls, c), ct), token);
                     else await Input(token);
                 }
                 finally
@@ -285,11 +286,13 @@ public static class Session
         // Only the direct route has two possible TLS writers. UDP sends and
         // receipt processing never wait for the sampler.
         public readonly SemaphoreSlim RelayWriter = new(1, 1);
-        public TimeSpan CopyTime, SwitchTime, RoomTime;
-        public TimeSpan RepairQueueTime;
-        public TimeSpan AckWaitTime, WakeTime, StageTime, WriterWaitTime;
+        public TimeSpan SwitchTime, RoomTime;
+        public TimeSpan AckWaitTime, WakeTime, StageTime;
+        private TimeSpan copyTime, repairQueueTime, writerWaitTime;
         private long repairQueued;
-        public bool ReturnPending;
+        private bool returnPending;
+        private readonly SemaphoreSlim copyReady = new(0, 1);
+        private TaskCompletionSource? copiesDone;
 
         public async Task ProbeRelayAsync(Stream tls, CancellationToken stop)
         {
@@ -303,7 +306,7 @@ public static class Session
                 try
                 {
                     lock (sync)
-                        if (Video is null || ReturnPending || resumeAt != 0 || repairAt != 0 || Video.CopyPending) continue;
+                        if (Video is null || returnPending || resumeAt != 0 || repairAt != 0) continue;
                     BinaryPrimitives.WriteInt32BigEndian(pulse.AsSpan(8), Environment.TickCount);
                     await tls.WriteAsync(pulse, stop);
                 }
@@ -430,9 +433,8 @@ public static class Session
             {
                 if (!RelayWindowEnabled || Video is null || resumeAt != 0 || repairAt != 0 ||
                     hintedRepair != 0 || id <= lastRepair || id <= received || id > sent) return;
-                hintedRepair = repairAt = id;
-                repairQueued = Stopwatch.GetTimestamp();
-                WakeSender(RoomExit.Repair);
+                hintedRepair = id;
+                QueueCopy(id);
             }
         }
 
@@ -460,9 +462,77 @@ public static class Session
                 if (!RelayRepairEnabled || Video is null || resumeAt != 0 || hintedRepair != 0 ||
                     (repairAt != 0 && (!RelayWindowEnabled || id < repairAt + DirectVideo.RepairWindow)) ||
                     id <= lastRepair || id > sent + 1) throw new InvalidDataException("Unexpected relay repair request.");
-                lastRepair = repairAt = id;
-                repairQueued = Stopwatch.GetTimestamp();
-                WakeSender(RoomExit.Repair);
+                lastRepair = id;
+                QueueCopy(id);
+            }
+        }
+
+        // Under sync there is one pending slot in addition to the active write.
+        // A replacement supersedes the pending request without adding a signal.
+        private void QueueCopy(uint id)
+        {
+            bool signal = repairAt == 0 && !returnPending;
+            repairAt = id;
+            repairQueued = Stopwatch.GetTimestamp();
+            copiesDone ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (signal) copyReady.Release();
+        }
+
+        public void ReturnWritten()
+        {
+            lock (sync)
+            {
+                returnPending = false;
+                if (repairAt != 0) copyReady.Release();
+            }
+        }
+
+        public async Task RunCopiesAsync(Stream tls, CancellationToken stop)
+        {
+            while (true)
+            {
+                await copyReady.WaitAsync(stop);
+                using var write = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                write.CancelAfter(TimeSpan.FromSeconds(4));
+                long waiting = Stopwatch.GetTimestamp();
+                await RelayWriter.WaitAsync(write.Token);
+                try
+                {
+                    uint id;
+                    long queued;
+                    DirectVideo path;
+                    lock (sync)
+                    {
+                        id = repairAt;
+                        queued = repairQueued;
+                        repairAt = 0;
+                        path = Video!;
+                    }
+                    long start = Stopwatch.GetTimestamp();
+                    await path.CopyToRelayAsync(tls, id, RelayWindowEnabled, write.Token);
+                    lock (sync)
+                    {
+                        writerWaitTime += Stopwatch.GetElapsedTime(waiting, start);
+                        repairQueueTime += Stopwatch.GetElapsedTime(queued, start);
+                        copyTime += Stopwatch.GetElapsedTime(start);
+                        if (repairAt == 0)
+                        {
+                            copiesDone!.TrySetResult();
+                            copiesDone = null;
+                        }
+                    }
+                }
+                finally { RelayWriter.Release(); }
+            }
+        }
+
+        public (TimeSpan Copy, TimeSpan Queue, TimeSpan Writer) TakeCopyTiming()
+        {
+            lock (sync)
+            {
+                var timing = (copyTime, repairQueueTime, writerWaitTime);
+                copyTime = repairQueueTime = writerWaitTime = TimeSpan.Zero;
+                return timing;
             }
         }
 
@@ -529,9 +599,7 @@ public static class Session
             await AcquireWriterAsync(deadline.Token);
             try
             {
-                var pending = await SwitchRouteLockedAsync(tls, deadline.Token, restart);
-                ReturnPending = pending is not null;
-                return pending;
+                return await SwitchRouteLockedAsync(tls, deadline.Token, restart);
             }
             finally { RelayWriter.Release(); }
         }
@@ -552,6 +620,7 @@ public static class Session
             lock (sync)
             {
                 if (marker is null) firstRelay = restart ? checked(sent + 1) : resumeAt;
+                returnPending = marker is not null && restart;
                 if (restart) replacedThrough = sent;
                 earlyReturn = false;
                 (Video, suspended) = (suspended, Video);
@@ -604,7 +673,7 @@ public static class Session
         {
             long start = Stopwatch.GetTimestamp();
             await RelayWriter.WaitAsync(stop);
-            WriterWaitTime += Stopwatch.GetElapsedTime(start);
+            lock (sync) writerWaitTime += Stopwatch.GetElapsedTime(start);
         }
         private int extraPictures;
         private uint stallProbeThrough, feedbackProbeThrough, repeatThrough;
@@ -644,16 +713,16 @@ public static class Session
                 bool stallProbe = false, feedbackProbe = false;
                 uint feedbackMark = 0;
                 int delay = 6000;
-                uint repair;
-                long queued;
+                Task? drain = null;
                 lock (sync)
                 {
-                    repair = repairAt;
-                    queued = repairQueued;
-                    repairAt = 0;
-                    if (repair == 0)
+                    if (resumeAt != 0)
                     {
-                        if (resumeAt != 0) return true;
+                        if (copiesDone is null) return true;
+                        drain = copiesDone.Task;
+                    }
+                    else
+                    {
                         double ms = baselineMs ?? (Video is null ? Math.Min(initialMs, 150) : 80);
                         int limit = Math.Clamp((int)Math.Ceiling(ms * fps / 1000) + 5, 6, DirectVideo.Window);
                         uint through = sent - Pending;
@@ -900,17 +969,9 @@ public static class Session
                 }
                 if (available is null)
                 {
-                    // A repair must precede any subsequent route switch, even
-                    // when the UDP send window is full. Keep I/O outside sync.
-                    using var write = CancellationTokenSource.CreateLinkedTokenSource(stop);
-                    write.CancelAfter(TimeSpan.FromSeconds(4));
-                    await AcquireWriterAsync(write.Token);
-                    long start = Stopwatch.GetTimestamp();
-                    RepairQueueTime += Stopwatch.GetElapsedTime(queued, start);
-                    try { await Video!.CopyToRelayAsync(tls, repair, RelayWindowEnabled, write.Token); }
-                    finally { RelayWriter.Release(); }
-                    CopyTime += Stopwatch.GetElapsedTime(start);
-                    continue;
+                    // Only an ordered route change needs the completed prefix.
+                    await drain!.WaitAsync(stop);
+                    return true;
                 }
                 long waitingAt = Stopwatch.GetTimestamp();
                 try
@@ -1291,10 +1352,11 @@ public static class Session
                 if (measure)
                 {
                     flags |= PathTimingMask;
+                    var timing = receipts.TakeCopyTiming();
                     BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength), Tenths(receipts.RoomTime));
-                    BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 2), Tenths(receipts.CopyTime));
+                    BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 2), Tenths(timing.Copy));
                     BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 4), Tenths(receipts.SwitchTime));
-                    BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 6), Tenths(receipts.RepairQueueTime));
+                    BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 6), Tenths(timing.Queue));
                     headerLength += 8;
                     if (receipts.DeliveryTimingRequested)
                     {
@@ -1302,16 +1364,16 @@ public static class Session
                         BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength), Tenths(receipts.AckWaitTime));
                         BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 2), Tenths(receipts.WakeTime));
                         BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 4), Tenths(receipts.StageTime));
-                        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 6), Tenths(receipts.WriterWaitTime));
+                        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 6), Tenths(timing.Writer));
                         headerLength += 8;
                     }
                 }
             }
-            receipts.RoomTime = receipts.CopyTime = receipts.SwitchTime = receipts.RepairQueueTime = TimeSpan.Zero;
+            receipts.RoomTime = receipts.SwitchTime = TimeSpan.Zero;
             bool stallKey = independent && encoded.Codec == FrameCodec.Hevc420 &&
                 receipts.LastRoomExit == VideoReceipts.RoomExit.StallProbe;
             receipts.LastRoomExit = default;
-            receipts.AckWaitTime = receipts.WakeTime = receipts.StageTime = receipts.WriterWaitTime = TimeSpan.Zero;
+            receipts.AckWaitTime = receipts.WakeTime = receipts.StageTime = TimeSpan.Zero;
             previousSend = began;
             if (receipts.Video is not null && receipts.RelayRepairEnabled) flags |= RelayRepairMask;
             BinaryPrimitives.WriteUInt32BigEndian(header, (uint)data.Length | flags);
@@ -1332,24 +1394,15 @@ public static class Session
                     afterStall: !resuming && now - beforeRoom >= interval / 2 && sendInterval.TotalMilliseconds >= 50,
                     previous: now - beforeRoom >= interval / 2 || sendInterval.TotalMilliseconds > 2500.0 / rate
                         ? default : previous);
-                if (returnMarker is not null || udp.CopyPending)
+                if (returnMarker is not null)
                 {
                     await receipts.AcquireWriterAsync(write.Token);
                     long start = Stopwatch.GetTimestamp();
                     try
                     {
-                        if (returnMarker is not null)
-                        {
-                            await tls.WriteAsync(returnMarker, write.Token);
-                            receipts.ReturnPending = false;
-                            receipts.SwitchTime += Stopwatch.GetElapsedTime(start);
-                        }
-                        if (udp.CopyPending)
-                        {
-                            start = Stopwatch.GetTimestamp();
-                            await udp.ContinueCopyAsync(tls, write.Token);
-                            receipts.CopyTime += Stopwatch.GetElapsedTime(start);
-                        }
+                        await tls.WriteAsync(returnMarker, write.Token);
+                        receipts.ReturnWritten();
+                        receipts.SwitchTime += Stopwatch.GetElapsedTime(start);
                     }
                     finally { receipts.RelayWriter.Release(); }
                 }

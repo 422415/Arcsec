@@ -11,6 +11,54 @@ using System.Threading.Channels;
 using Arcsec;
 
 {
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    using var sender = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    using var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    sender.Connect((IPEndPoint)peer.Client.LocalEndPoint!);
+    using var media = new DirectVideo(sender, RandomNumberGenerator.GetBytes(32));
+    using var held = new HeldCopy();
+    using var tls = new SslStream(new MemoryStream());
+    var receipts = new Session.VideoReceipts(true, media) { RelayWindowEnabled = true };
+    var pump = receipts.RunCopiesAsync(held, timeout.Token);
+    receipts.RequestRepair(0);
+    async Task SendPicture(byte id)
+    {
+        Check(!await receipts.WaitForRoomAsync(tls, 60, 3, null, timeout.Token), "direct route stays open");
+        receipts.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+        await media.SendAsync(new byte[12], new byte[] { id }, 60, timeout.Token);
+        receipts.RecordSize(media.LastPictureBytes);
+        await peer.ReceiveAsync(timeout.Token);
+    }
+    await SendPicture(1);
+    await SendPicture(2);
+    receipts.RequestRepair(1);
+    await held.Started.Task.WaitAsync(timeout.Token);
+    var clock = Stopwatch.StartNew();
+    for (byte id = 3; id <= 62; id++)
+    {
+        int due = (id - 2) * 1000 / 60 - (int)clock.ElapsedMilliseconds;
+        if (due > 0) await Task.Delay(due, timeout.Token);
+        await SendPicture(id);
+        if (id == 7 || id == 13) receipts.RequestRepair(id);
+        media.Arrived(id, false);
+        receipts.Received(id, direct: true);
+    }
+    receipts.RequestRelay(63, 0);
+    var route = receipts.WaitForRoomAsync(tls, 60, 3, null, timeout.Token);
+    Check(!route.IsCompleted, "relay handoff waits for the tagged prefix");
+    held.Release.TrySetResult();
+    Check(await route, "handoff proceeds after the last copy");
+    byte[] reply = held.ToArray();
+    Check(reply.Length == 50 && BinaryPrimitives.ReadInt32BigEndian(reply.AsSpan(4)) == -13 &&
+        reply[20] == 1 && BinaryPrimitives.ReadInt32BigEndian(reply.AsSpan(25)) == 13 && reply[41] == 2 &&
+        BinaryPrimitives.ReadInt64BigEndian(reply.AsSpan(42)) == 13L << 32,
+        "history wrap preserves the original batch and just the newest queued response");
+    timeout.Cancel();
+    await ObserveStopAsync(pump);
+    Console.WriteLine("PASS 60 UDP pictures during a one-second relay write stall and ordered handoff");
+}
+
+{
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
     using var sender = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
     using var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
@@ -262,6 +310,7 @@ using Arcsec;
     {
         var paired = new Session.VideoReceipts(true, direct);
         var sampling = paired.ProbeRelayAsync(pulses, end.Token);
+        var copies = paired.RunCopiesAsync(tx, end.Token);
         await paired.RelayWriter.WaitAsync(timeout.Token);
         paired.EnablePathTiming();
         Check(direct.PathTiming, "enable path feedback on the initial UDP route");
@@ -270,18 +319,22 @@ using Arcsec;
             "skip probes when TLS is busy without pausing direct video");
         paired.RequestRepair(0);
         paired.RequestRepair(1);
-        var copy = paired.WaitForRoomAsync(tx, 60, 3, null, timeout.Token).AsTask();
+        var copy = paired.WaitForRoomAsync(tx, 60, 3, null, timeout.Token);
         await Task.Delay(30, timeout.Token);
+        Check(copy.IsCompletedSuccessfully && !await copy, "TLS contention leaves UDP free");
         paired.RelayWriter.Release();
-        Check(!await copy && paired.WriterWaitTime.TotalMilliseconds >= 20 &&
-            paired.RepairQueueTime >= paired.WriterWaitTime && paired.RoomTime == TimeSpan.Zero,
-            "separate backup queue and writer contention from ACK waits");
         var empty = new byte[8];
         await rx.ReadExactlyAsync(empty, timeout.Token);
+        await paired.RelayWriter.WaitAsync(timeout.Token);
+        var timing = paired.TakeCopyTiming();
+        paired.RelayWriter.Release();
+        Check(timing.Writer.TotalMilliseconds >= 20 && timing.Queue >= timing.Writer && paired.RoomTime == TimeSpan.Zero,
+            "separate backup queue and writer contention from ACK waits");
         Check(BinaryPrimitives.ReadInt64BigEndian(empty) == 1L << 32, "expected one empty repair record");
-        Console.WriteLine($"Backup: queue {paired.RepairQueueTime.TotalMilliseconds:F1} ms, gate {paired.WriterWaitTime.TotalMilliseconds:F1} ms, copy {paired.CopyTime.TotalMilliseconds:F1} ms");
+        Console.WriteLine($"Backup: queue {timing.Queue.TotalMilliseconds:F1} ms, gate {timing.Writer.TotalMilliseconds:F1} ms, copy {timing.Copy.TotalMilliseconds:F1} ms");
         await Task.Delay(150, timeout.Token);
         await end.CancelAsync();
+        await ObserveStopAsync(copies);
         try { await sampling; } catch (OperationCanceledException) when (end.IsCancellationRequested) { }
         Check(pulses.Length >= 12 && pulses.Length % 12 == 0 &&
             BinaryPrimitives.ReadInt64BigEndian(pulses.ToArray()) == 0xffff_fffcL, "framed relay probes");
@@ -1914,6 +1967,19 @@ static void Feed(VideoAdaptation policy, FrameCodec codec, TimeSpan write, int? 
 {
     for (int i = 0; i < samples; i++)
         policy.Observe(new VideoDelivery(codec, write, pending));
+}
+
+sealed class HeldCopy : MemoryStream
+{
+    public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken stop = default)
+    {
+        Started.TrySetResult();
+        await Release.Task.WaitAsync(stop);
+        await base.WriteAsync(data, stop);
+    }
 }
 
 sealed class TestFrame : IDisposable
