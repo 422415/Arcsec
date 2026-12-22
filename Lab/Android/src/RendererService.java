@@ -34,7 +34,9 @@ public final class RendererService extends Service {
             LanSession session=new LanSession();
             // Profiles use the original experiment IDs. The actual bound
             // renderer version stays constant when switching built-in trials.
-            session.configureTrial(profile,!RendererBuild.BUNDLED && address.startsWith("lab:"),RendererBuild.REFRESH_TRIAL);
+            // The controller also packages setup and update-check renderers (599/600).
+            // Keep their profile meanings unchanged until a trial release arrives.
+            session.configureTrial(profile,RendererBuild.CODE>=680 && address.startsWith("lab:"),RendererBuild.REFRESH_TRIAL);
             if(RendererBuild.BUNDLED || address.startsWith("lab:"))
                 session.log.event((RendererBuild.BUNDLED?"Built-in":"Renderer "+RendererBuild.CODE)+" profile "+profile);
             refresh=period;

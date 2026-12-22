@@ -73,9 +73,8 @@ public final class RendererInstall extends BroadcastReceiver {
                 || app.signingInfo==null || !Arrays.equals(app.signingInfo.getApkContentsSigners(),
                         controller.signingInfo.getApkContentsSigners()))
             throw new IOException("Renderer identity check failed");
-        if(app.requestedPermissions!=null)for(String perm:app.requestedPermissions)
-            if(!perm.equals("android.permission.INTERNET") && !perm.equals("android.permission.ACCESS_NETWORK_STATE"))
-                throw new IOException("Unexpected renderer permission");
+        RendererPermissions.verify(app.requestedPermissions,app.requestedPermissionsFlags,
+                app.applicationInfo.targetSdkVersion,Build.VERSION.SDK_INT);
     }
 
     // Initial setup (including migration from the invitation-only renderer) can prompt.
@@ -134,6 +133,22 @@ public final class RendererInstall extends BroadcastReceiver {
             callbacks.remove(id);
             receiver.cancel();
             if(!finished)installer.abandonSession(id);
+        }
+    }
+}
+
+final class RendererPermissions {
+    static void verify(String[] permissions,int[] flags,int targetSdk,int deviceSdk)throws IOException{
+        if(permissions==null)return;
+        for(int i=0;i<permissions.length;i++){
+            String name=permissions[i];
+            if("android.permission.INTERNET".equals(name) || "android.permission.ACCESS_NETWORK_STATE".equals(name))continue;
+            // Android 17 splits local network access out of INTERNET for SDK 36 apps.
+            // Accept only the system-added entry, never an explicit request.
+            int bits=flags!=null && i<flags.length?flags[i]:0;
+            if(deviceSdk>=37 && targetSdk==36 && "android.permission.ACCESS_LOCAL_NETWORK".equals(name) &&
+                    (bits & PackageInfo.REQUESTED_PERMISSION_IMPLICIT)!=0)continue;
+            throw new IOException("Unexpected renderer permission "+name+" (flags "+bits+")");
         }
     }
 }

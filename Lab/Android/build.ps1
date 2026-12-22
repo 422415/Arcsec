@@ -61,7 +61,7 @@ try {
     if(!$RendererRelease){
         New-LabPackage 599 '0.60.0-setup' bin\assets\setup.apk
         New-LabPackage 600 '0.60.0' bin\assets\check.apk
-        New-LabPackage 0 '0.57.1' bin\Arcsec-Overnight-Lab-0.57.1.apk
+        New-LabPackage 0 '0.57.2' bin\Arcsec-Overnight-Lab-0.57.2.apk
         if($Trials){
             foreach($trial in 53..57){
                 New-LabPackage ($trial*10) "0.$trial.0" "bin\renderer-$($trial*10).apk"

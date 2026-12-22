@@ -62,6 +62,20 @@ public class CheckNight {
         System.out.println("PASS skipped head, in-order wait, Surface gap excess and 120 Hz rounding");
     }
     static void checkRendererSetup()throws IOException{
+        String local="android.permission.ACCESS_LOCAL_NETWORK";
+        int granted=2,implicit=4; // Android PackageInfo flags, on a desktop JVM.
+        RendererPermissions.verify(new String[]{"android.permission.INTERNET",local,
+                "android.permission.ACCESS_NETWORK_STATE"},new int[]{granted,implicit|granted,granted},36,37);
+        for(String name:new String[]{local,"android.permission.CAMERA"}){
+            try{
+                RendererPermissions.verify(new String[]{name},
+                        new int[]{name.equals(local)?granted:implicit},36,37);
+                throw new AssertionError("Unexpected permission accepted "+name);
+            }catch(IOException expected){
+                if(!expected.getMessage().contains(name))throw expected;
+            }
+        }
+        System.out.println("PASS Android 17 implicit local network and rejection of extra renderer permissions");
         var other=new RendererInstall.Installation(590,false);
         if(!other.needsSetup() || !new RendererInstall.Installation(589,false).needsSetup())
             throw new AssertionError("Older renderer must allow confirmed repair");

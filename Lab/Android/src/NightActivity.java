@@ -659,7 +659,7 @@ public final class NightActivity extends Activity implements SurfaceHolder.Callb
                 lastSummary=total.summary(now()-started);
                 String config=updateNote+(profile==0?"":" · profile "+profile)+(allowBattery?" · battery allowed":" · charger required")+
                         " · requested "+hz+" Hz"+(host.build.isEmpty()?"":" · Windows "+host.build);
-                report=String.format(Locale.US,"\nArcsec Overnight Lab 0.57.1 | renderer %d | Android %s | %s %s\nRound %d   %s   %.1f s elapsed\n%s\n%s\n%s\n%s\n",
+                report=String.format(Locale.US,"\nArcsec Overnight Lab 0.57.2 | renderer %d | Android %s | %s %s\nRound %d   %s   %.1f s elapsed\n%s\n%s\n%s\n%s\n",
                         renderer,Build.VERSION.RELEASE,Build.MANUFACTURER,Build.MODEL,round,time,(now()-started)*.001,config,lastSummary,heat,detail);
                 if(stopped!=null)report+="Stop reason: "+stopped+"\n";
                 save(report);
