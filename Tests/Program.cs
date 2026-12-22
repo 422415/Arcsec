@@ -109,6 +109,12 @@ using Arcsec;
     Check(mediumParity > 0 && mediumParity * 1200 <= 32 * 6250 / 16 + 3 * 1200 &&
           media.ParityStripes(182, 8, 8475, 60, 3, 4, false) == 0,
         "HEVC gets bounded medium-picture parity without padding steady AVC");
+    for (uint id = 183; id < 207; id++)
+        media.ParityStripes(id, 3, 2800, 60, 1.25, 1, false, hevc: true);
+    Check(media.ParityStripes(207, 3, 2800, 60, 1.25, 2, false, hevc: true) == 1 &&
+          media.ParityStripes(208, 3, 2800, 60, 1.25, 3, false, hevc: true) == 0 &&
+          media.ParityStripes(209, 3, 2800, 60, 1.25, 4, false, hevc: true) == 1,
+        "spare low-rate HEVC parity protects a small reference and keeps a packet for rising backlog");
     media.ForwardErrorCorrection = false;
     Check(!media.Protect(3, 40) && !media.Protect(61, 4, 6), "parity remains opt-in");
     Console.WriteLine("PASS authenticated UDP parity with adjacent losses");

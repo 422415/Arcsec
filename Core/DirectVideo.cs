@@ -453,7 +453,11 @@ internal sealed class DirectVideo : IDisposable
         parityCredit = Math.Min(2 * Packet, parityCredit + budget / divisor);
         if (!independent && arrival != 0 && parts <= StripeSize)
         {
-            if (!medium && !(prioritize && small) && !Protect(id, parts, pending)) return 0;
+            // A missing small reference can block the queue before loss feedback.
+            // Spend only saturated credit here, leaving one packet for a backlog.
+            bool spare = hevc && small && fps >= 50 && targetMbps is >= 1 and <= 2 &&
+                pending >= 2 && parityCredit == 2 * Packet;
+            if (!medium && !spare && !(prioritize && small) && !Protect(id, parts, pending)) return 0;
             // Borrow at most one packet when the queue suddenly fills.
             // Pay it back before spending on less urgent pictures.
             bool borrow = (prioritize && small && pending >= 8) || (medium && parts >= 7 && pending >= 4);
