@@ -936,6 +936,16 @@ Check(Session.DeliveryBudgetFull(false, 150, 3, 110, 40_000) &&
     Session.DeliveryBudgetFull(false, 150, 3, 200, 5_000), "bound relay backlog even on slow routes");
 var hevcTrial = new VideoAdaptation(VideoProfile.Choices[4], internet: true);
 var hevcMotion = scroll with { Codec = FrameCodec.Hevc420 };
+var settlingHevc = new VideoAdaptation(VideoProfile.Choices[4], internet: true) { DeferHevcProbesDuringBackoff = true };
+settlingHevc.EncoderStarted(3.25, true);
+for (uint i = 1; i <= 60; ++i)
+    settlingHevc.Observe(hevcMotion with { ReceiptNumber = 1000 + i, PendingFrames = i <= 2 ? 6 : 3,
+        LatestReceiptTime = TimeSpan.FromMilliseconds(i <= 2 ? 85 : 45) });
+Check(settlingHevc.BitrateMbps == 2.75 && settlingHevc.FramesPerSecond == 60 && !settlingHevc.ReducedResolution,
+    "hold full-size HEVC after a cut while fast backoff is active");
+for (uint i = 61; i <= 108; ++i) settlingHevc.Observe(hevcMotion with { ReceiptNumber = 1000 + i });
+Check(settlingHevc.BitrateMbps == 3.25, "resume HEVC probing on a drained link after backoff");
+Console.WriteLine("PASS post-cut HEVC hold and recovery at 60 fps");
 // Same 60 Hz motion and isolated stall. Only paired evidence may
 // distinguish an old, draining burst from growing delay on one path.
 foreach (bool shared in new[] { false, true })
