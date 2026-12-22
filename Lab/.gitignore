@@ -1,0 +1,13 @@
+*.dpapi
+*.bin
+*.pid
+*.request
+*.started
+*.tmp
+*.txt
+/smoke-*/
+/smoke-data/
+/Arcsec-Night-*/
+/reports/
+/build-*/
+__pycache__/

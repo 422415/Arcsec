@@ -1,5 +1,7 @@
 # Arcsec
 
+This is the [experimental Overnight Lab](Lab/README.md) branch. The [main branch](https://github.com/422415/Arcsec/tree/main) contains the regular Windows, Android and Linux sources.
+
 Arcsec streams a Windows desktop to another PC or an Android phone. Android can view once using an Internet invitation, or pair on a trusted local network for repeat access. The Android viewer supports H.264 and HEVC, encrypted direct UDP video, and relay recovery. Automatic quality adjusts the stream as network conditions change.
 
 The current previews are **Windows 0.65.0** and **Android 0.51.0**. Existing Windows pairings and access settings carry over. On Android, install the update over your current viewer using the same signing key.

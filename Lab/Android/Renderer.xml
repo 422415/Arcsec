@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.arcsec.overnight.renderer">
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <application android:label="Arcsec Test Renderer" android:icon="@drawable/launcher" android:allowBackup="false" android:usesCleartextTraffic="false">
+        <service android:name="org.arcsec.viewer.RendererService" android:exported="true"
+            android:permission="org.arcsec.overnight.lab.RENDER" />
+    </application>
+</manifest>

@@ -1,0 +1,12 @@
+<resources>
+    <style name="Viewer" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#0B121B</item>
+        <item name="android:colorAccent">#66E3CD</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowSplashScreenBackground">#0B121B</item>
+    </style>
+</resources>

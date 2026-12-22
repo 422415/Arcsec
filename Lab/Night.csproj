@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <TieredCompilationQuickJitForLoops>false</TieredCompilationQuickJitForLoops>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>ArcsecNight</AssemblyName>
+    <Version>0.78.0</Version>
+    <DefaultItemExcludes>$(DefaultItemExcludes);transport/**;Android/bin/**;smoke-*/**;Arcsec-Night-*/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Windows/DesktopCapture.cs;../Windows/FramePacingTimer.cs;../Windows/HostPointer.cs;../Windows/InternetRelay.cs;../Windows/PreviewDecoder.cs;../Windows/StillText.cs;../Windows/WindowsInput.cs" />
+    <ProjectReference Include="../Core/Arcsec.Core.csproj"/>
+    <PackageReference Include="SSH.NET" Version="2026.0.1"/>
+  </ItemGroup>
+</Project>
