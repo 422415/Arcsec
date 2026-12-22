@@ -55,6 +55,11 @@ public final class RelayRepairTest {
         }
     }
 
+    private static final byte[] HEVC_IDR=java.util.HexFormat.of().parseHex(
+            "0000000140010c01ffff21600000030090000003000003007bac09"+
+            "0000000142010121600000030090000003000003007ba003c0801107cb96b4a421192e30142020202080000003008000001e04"+
+            "000000014401c1f7c0cc90000000012601af0a60fa");
+
     private static void staggeredLoss() throws Exception {
         var local=InetAddress.getLoopbackAddress();
         try(var session=new LanSession();var host=new DatagramSocket(0,local);var udp=new DatagramSocket(0,local)){
@@ -87,28 +92,108 @@ public final class RelayRepairTest {
             if(frame==null || frame.length!=video.length+12 || path.timing.requests!=2)
                 throw new AssertionError("Incomplete multi-stripe repair");
 
-            // Picture 2812 paused during a 28-packet send. Silence alone
-            // must not trigger retransmission of the entire unseen tail.
-            byte[] large=new byte[32137];
-            sendParts(host,udp,3,large,-1,0,4);
-            var tail=new java.util.concurrent.FutureTask<Void>(()->{
-                var feedback=new DatagramPacket(new byte[40],40);
-                host.receive(feedback);
-                var message=ByteBuffer.wrap(feedback.getData());
-                if(message.getInt()!=3 || message.getInt()!=27)
-                    throw new AssertionError("Expected a single probe for the final fragment");
-                sendParts(host,udp,3,large,-1,4,28);
+            // Both a multi-stripe refresh and an 11-packet picture can
+            // pause mid-send. Neither proves the unseen tail was lost.
+            for(int id:new int[]{3,4}){
+                int parts=id==3?28:11, prefix=id==3?4:2;
+                byte[] paused=new byte[parts*1172-12];
+                sendParts(host,udp,id,paused,-1,0,prefix);
+                var tail=new java.util.concurrent.FutureTask<Void>(()->{
+                    var feedback=new DatagramPacket(new byte[40],40);
+                    host.receive(feedback);
+                    var message=ByteBuffer.wrap(feedback.getData());
+                    if(message.getInt()!=id || message.getInt()!=parts-1)
+                        throw new AssertionError("Expected a single probe for the final fragment");
+                    sendParts(host,udp,id,paused,-1,prefix,parts);
+                    return null;
+                });
+                new Thread(tail).start();
+                frame=path.read(id,session);
+                tail.get();
+                if(frame==null || frame.length!=paused.length+12 || path.timing.requests!=1)
+                    throw new AssertionError("Excess repair traffic during a paced picture");
+            }
+
+            // A partial reference first arrives while the relay record
+            // and the host's signed boundary are both outstanding.
+            byte[] head=new byte[1600];
+            sendVideo(host,udp,5,head,0);
+            sendVideo(host,udp,6,new byte[]{1});
+            var repair=new java.util.concurrent.FutureTask<Void>(()->{
+                var reply=new DatagramPacket(new byte[41],41);
+                do{host.receive(reply);}while(reply.getLength()==41);
+                var message=ByteBuffer.wrap(reply.getData());
+                if(message.getInt()!=5 || message.getInt()!=0)
+                    throw new AssertionError("Expected only the missing fragment during handoff");
+                sendVideo(host,udp,5,head,1);
                 return null;
             });
-            new Thread(tail).start();
-            frame=path.read(3,session);
-            tail.get();
-            if(frame==null || frame.length!=large.length+12 || path.timing.requests!=1)
-                throw new AssertionError("Excess repair traffic during a paced picture");
+            new Thread(repair).start();
+            var relay=new java.util.concurrent.CompletableFuture<Void>();
+            frame=path.raceReplay(5,relay.completeOnTimeout(null,1,java.util.concurrent.TimeUnit.SECONDS),true);
+            repair.get();
+            if(frame==null || frame.length!=head.length+12 || path.timing.requests!=1)
+                throw new AssertionError("A direct repair failed to beat stalled relay playback");
+
+            // Drop the ACK for 6 and stop mid-picture until the same ACK
+            // returns. The fragment for 7 cannot advance the watermark.
+            path.read(6,session);
+            set(path,"moving",true);
+            path.arrived(6,false);
+            var original=new DatagramPacket(new byte[40],40);
+            host.receive(original);
+            sendParts(host,udp,7,head,-1,0,1);
+            var resume=new java.util.concurrent.FutureTask<Void>(()->{
+                var reply=new DatagramPacket(new byte[40],40);
+                do{host.receive(reply);}while(reply.getLength()==40);
+                if(reply.getLength()!=37 || ByteBuffer.wrap(reply.getData()).getInt()!=6 ||
+                        !java.util.Arrays.equals(original.getData(),0,37,reply.getData(),0,37))
+                    throw new AssertionError("Invalid cumulative ACK during partial delivery");
+                sendParts(host,udp,7,head,-1,1,2);
+                return null;
+            });
+            new Thread(resume).start();
+            frame=path.read(7,session);
+            resume.get();
+            if(frame==null || path.timing.frame!=7 || path.receiptRepeats!=1)
+                throw new AssertionError("Stalled partial picture failed to recover");
+
+            // A delayed reference follows a ready HEVC restart by one packet.
+            set(path,"moving",true);
+            set(path,"lastComplete",System.nanoTime()-120_000_000L);
+            sendParts(host,udp,9,HEVC_IDR,-1,0,1,0x01000000);
+            sendParts(host,udp,8,new byte[]{0,0,1,2,1},-1,0,1,0x01000000);
+            frame=path.read(8,session);
+            if(frame==null || !LanSession.independent(frame) || path.timing.frame!=9 || path.abandoned!=1)
+                throw new AssertionError("Stale reference delayed a complete HEVC restart");
+            System.out.println("PASS cumulative ACK recovery and fresh HEVC restart after a stall");
         }
     }
 
-    private static void blockedStripe() throws Exception {
+    private static void relayFirst() throws Exception {
+        try(var session=new LanSession()){
+            session.tryDirectVideo=session.preferHevc=true;
+            var controls=new ByteArrayOutputStream();
+            set(session,"out",controls);
+            // Simulate discovery completing before the first relay frame.
+            var candidate=new DirectVideo.Candidate();
+            candidate.candidates.putInt(0,1);
+            set(session,"retry",candidate);
+            set(session,"gathering",java.util.concurrent.CompletableFuture.completedFuture(null));
+            session.requestVideo(true);
+            byte[] sent=controls.toByteArray();
+            if(sent[sent.length-13+8]!=33)throw new AssertionError("Delayed UDP retry until first picture");
+            byte[] record=ByteBuffer.allocate(41).putInt(0x17000001).putLong(0)
+                .put(20,(byte)(128+30)).put(40,(byte)1).array();
+            set(session,"in",new DataInputStream(new ByteArrayInputStream(record)));
+            var p=new LanSession.Picture();
+            session.read(p);
+            if(p.udp || !p.hevc || p.fps!=30 || !session.log.report().contains("Inactive probes TLS / UDP"))
+                throw new AssertionError("Missing relay-first HEVC timing");
+        }
+    }
+
+    private static void blockedStripe(boolean twoHoles) throws Exception {
         var local=InetAddress.getLoopbackAddress();
         try(var session=new LanSession();var host=new DatagramSocket(0,local);var udp=new DatagramSocket(0,local)){
             udp.connect(host.getLocalSocketAddress());
@@ -118,25 +203,39 @@ public final class RelayRepairTest {
             ctor.setAccessible(true);
             DirectVideo path=ctor.newInstance(udp,new byte[76],1);
             path.fastRepair=true;
+            path.hevc=twoHoles;
             path.feedback(60,44);
+            if((path.refreshWait(2)<=50_000_000L)!=path.hevc || (path.refreshWait(4)<45_000_000L)!=path.hevc)
+                throw new AssertionError("Expected earlier recovery only for blocked HEVC motion");
             if(!path.refreshFits(90_000_000L) || path.refreshFits(260_000_000L))
                 throw new AssertionError("Direct refresh must have time to arrive before handoff");
             set(path,"lastRefresh",System.nanoTime()-900_000_000L);
-            set(session,"backupDelay",800_000_000L);
-            set(session,"nextBackupProbe",Long.MAX_VALUE);
-            sendVideo(host,udp,2,new byte[8227],3);
+            set(path,"moving",true);
+            path.probes=session.log;
+            set(session,"backupBackoff",48_000_000L);
+            long t=System.nanoTime()-90_000_000L;
+            for(int i=2;i>=0;i--)session.log.relayPulse(200-50*i,t-50_000_000L*i);
+            if(twoHoles){
+                byte[] video=new byte[4000];
+                sendParts(host,udp,2,video,-1,0,1);
+                sendParts(host,udp,2,video,-1,3,4);
+            }else sendVideo(host,udp,2,new byte[8227],3);
             for(int id=3;id<=6;id++)sendVideo(host,udp,id,new byte[]{1});
             var feedback=new DatagramPacket(new byte[40],40);
             var sender=new java.util.concurrent.FutureTask<Void>(()->{
-                int attempts=0;
+                int[] attempts=new int[4];
                 for(;;){
                     host.receive(feedback);
                     var message=ByteBuffer.wrap(feedback.getData());
                     if(message.getInt()!=2)continue;
                     int request=message.getInt();
-                    if(request==3){attempts++;continue;}
-                    if(request!=-3 || attempts!=2)throw new AssertionError("Expected two targeted retries then a refresh");
-                    sendVideo(host,udp,7,java.util.HexFormat.of().parseHex(
+                    if(request>=0 && request<4){attempts[request]++;continue;}
+                    int[] expected=twoHoles?new int[]{0,2,2,0}:new int[]{0,0,0,2};
+                    if(request!=-3 || !java.util.Arrays.equals(attempts,expected))
+                        throw new AssertionError("Expected two targeted retries per hole then a refresh, got "+
+                                java.util.Arrays.toString(attempts)+" then "+request);
+                    if(path.hevc)sendParts(host,udp,7,HEVC_IDR,-1,0,1,0x01000000);
+                    else sendVideo(host,udp,7,java.util.HexFormat.of().parseHex(
                         "000000016742c02a95a01e0089f97016a020202800001f40000ea60078e1550000000168ce3c800000016588"));
                     return null;
                 }
@@ -144,13 +243,193 @@ public final class RelayRepairTest {
             new Thread(sender).start();
             byte[] frame=path.read(2,session);
             sender.get();
-            if(frame==null || !LanSession.independent(frame) || path.timing.frame!=7 || path.refreshRequests!=1)
+            if(frame==null || !LanSession.independent(frame) || path.timing.frame!=7 || path.refreshRequests!=1 ||
+                    path.copyRequests!=0)
                 throw new AssertionError("Blocked chain did not resume at a complete IDR");
         }
     }
 
     // Withhold every TLS byte until a new HEVC IDR wins. Exercise both a
     // stalled first relay keyframe and a later stall during relay playback.
+    private static void pairedPaths() throws Exception {
+        long ms=1_000_000L, t=System.nanoTime();
+        var gap=new DirectVideo.Timing();
+        gap.kernelGap=200*ms;
+        gap.kernelGapEnd=t+249*ms;
+        for(String scenario:new String[]{"UDP only","shared","busy writer"}){
+            var d=new Diagnostics();
+            d.relayPulse(100,t);
+            d.relayPulse(150,t+50*ms);
+            d.received(t+55*ms,null,null,false);
+            if(scenario.equals("UDP only")){
+                for(int i=100;i<=250;i+=50)d.relayPulse(100+i,t+i*ms);
+            }else if(scenario.equals("shared")){
+                d.relayPulse(200,t+245*ms);
+                d.relayPulse(250,t+246*ms);
+            }else d.relayPulse(345,t+245*ms);
+            if(d.liveRelay(t+55*ms,t+250*ms)!=scenario.equals("UDP only") ||
+                    d.recoveredRelay(t+55*ms,t+250*ms)!=scenario.equals("UDP only") ||
+                    d.sharedPause(t+250*ms,gap)!=scenario.equals("shared"))
+                throw new AssertionError("Misclassified pause: "+scenario);
+        }
+        var late=new Diagnostics();
+        late.relayPulse(100,t);
+        late.relayPulse(150,t+50*ms);
+        late.received(t+55*ms,null,null,false);
+        if(late.sharedPause(t+250*ms,gap))throw new AssertionError("Silence alone is not evidence");
+        late.received(t+250*ms,null,null,false);
+        late.relayPulse(200,t+260*ms);
+        if(!late.sharedPause(t+267*ms,new DirectVideo.Timing()) ||
+                late.sharedPause(t+284*ms,new DirectVideo.Timing()))
+            throw new AssertionError("A delayed TLS pulse must confirm the preceding UDP gap exactly once");
+        var probes=new Diagnostics();
+        for(int i=0;i<=3;i++)probes.relayPulse(100+50*i,t+50*i*ms);
+        if(probes.recoveredRelay(t+150*ms,t+151*ms) || probes.recoveredRelay(t,t+220*ms))
+            throw new AssertionError("Recovered from an old probe");
+        probes.relayPulse(300,t+151*ms);
+        if(probes.recoveredRelay(t,t+152*ms))throw new AssertionError("Recovered from a flushed probe");
+        var shifted=new Diagnostics();
+        shifted.relayPulse(100,t);
+        // A lasting 40 ms increase must first look late, then become eligible
+        // again without waiting for a new session or the old route to return.
+        for(int i=1;i<=200;i++){
+            long arrival=t+(50L*i+40)*ms;
+            shifted.relayPulse(100+50*i,arrival);
+            if(i==10 && shifted.liveRelay(t,arrival))
+                throw new AssertionError("Accepted a transient relay delay");
+        }
+        if(!shifted.recoveredRelay(t+10_000*ms,t+10_045*ms) ||
+                !shifted.relayLagging(t+10_000*ms,t+10_110*ms,false))
+            throw new AssertionError("Relay must recover at steady spacing and expire during silence");
+        try(var udp=new DatagramSocket()){
+            var ctor=DirectVideo.class.getDeclaredConstructor(DatagramSocket.class,byte[].class,int.class);
+            ctor.setAccessible(true);
+            DirectVideo path=ctor.newInstance(udp,new byte[76],1);
+            set(path,"moving",true);
+            path.feedback(60,50);
+            long base=path.backupWait(false,true,0,0);
+            if(path.backupWait(false,true,12*ms,0)!=base+12*ms ||
+                    path.backupWait(false,false,0,0)!=70*ms ||
+                    path.backupWait(false,true,48*ms,0)!=76*ms ||
+                    path.backupWait(false,false,48*ms,0)!=90*ms ||
+                    path.backupWait(false,false,48*ms,200*ms)!=160*ms ||
+                    path.backupWait(true,true,48*ms,0)!=50*ms*2/3 ||
+                    path.backupWait(true,true,48*ms,200*ms)!=90*ms)
+                throw new AssertionError("Incorrect backup wait or penalty");
+
+            path.probes=new Diagnostics();
+            for(int i=0;i<=3;i++)path.probes.relayPulse(100+50*i,t+50*i*ms);
+            if(path.probes.relayLagging(t+160*ms,t+190*ms,true) ||
+                    !path.probes.relayLagging(t+160*ms,t+190*ms,false) ||
+                    !path.probes.relayLagging(t+240*ms,t+281*ms,true))
+                throw new AssertionError("A fast confirmed hole needs a recent timely relay pulse");
+            if(path.pairedWait(false,70*ms,0,55*ms,t+100*ms,t+155*ms)!=base ||
+                    path.pairedWait(false,90*ms,24*ms,110*ms,t+160*ms,t+250*ms)!=160*ms ||
+                    path.pairedWait(false,70*ms,0,55*ms,t+160*ms,t+250*ms)!=70*ms)
+                throw new AssertionError("Relay timing did not follow the measured paths");
+
+            var history=new Diagnostics();
+            history.received(t,null,null,false);
+            // A TLS pulse just after receipt acquires the diagnostics lock first.
+            history.relayPulse(100,t+405*ms);
+            history.relayPulse(150,t+455*ms);
+            var header=ByteBuffer.allocate(28);
+            header.put(10,(byte)((7<<5)|10));
+            header.putShort(4,(short)3521).putShort(20,(short)2900).putShort(26,(short)35);
+            long now=t+454*ms;
+            for(int i=826;i<=850;i++){
+                path.timing=new DirectVideo.Timing();
+                path.timing.frame=i;
+                history.pathTiming(now,i,true,false,header.array(),0,true);
+                history.received(now,header.array(),path,true);
+                header.putShort(4,(short)166).putShort(20,(short)0);
+                now+=60*ms;
+            }
+            String rows=history.report().split("Selective ACKs",2)[0];
+            if(!rows.contains("UDP 454.0 - TLS 49.00 1.00 - 352.1") || !rows.contains("10 0 290.0 0.0 0.0 3.5 stall-probe") ||
+                    rows.contains("#827 ") || !rows.contains("#850 "))
+                throw new AssertionError("Lost early host timing, late pulse or recent tail");
+
+            // Old UDP pictures rendered before the return IDR in both outages.
+            for(int[] outage:new int[][]{{35148,1048,35164},{35556,2000,35573}}){
+                history.handoffStarted(outage[0],now);
+                now+=outage[1]*ms;
+                history.handoffTraffic(now);
+                history.pathTiming(now+ms,outage[0],true,true,header.array(),0,true);
+                history.rendered((now+ms)/1000,now+9*ms,8*ms);
+                history.pathTiming(now+80*ms,outage[2],true,false,header.array(),16000,true);
+                history.rendered((now+80*ms)/1000,now+88*ms,8*ms);
+                if(!history.report().contains("#"+outage[0]+" "+outage[1]+".00 9.00 "+outage[2]+" 88.00"))
+                    throw new AssertionError("UDP silence counted as recovery time");
+                now+=100*ms;
+            }
+        }
+        System.out.println("PASS UDP-only, shared flush and skipped probe, single penalty and 76/90 ms caps");
+    }
+
+    // The host has no copy yet. Withhold all UDP and compare a silent TLS
+    // leg with one still sending timed pulses after its empty reply.
+    private static long silentUdp(boolean live,boolean previouslyActive) throws Exception {
+        var local=InetAddress.getLoopbackAddress();
+        try(var session=new LanSession();var in=new PipedInputStream();
+            var out=new DataOutputStream(new PipedOutputStream(in));
+            var host=new DatagramSocket(0,local);var udp=new DatagramSocket(0,local)){
+            udp.connect(host.getLocalSocketAddress());
+            var ctor=DirectVideo.class.getDeclaredConstructor(DatagramSocket.class,byte[].class,int.class);
+            ctor.setAccessible(true);
+            DirectVideo path=ctor.newInstance(udp,new byte[76],1);
+            path.fastRepair=true;
+            path.probes=session.log;
+            udp.setSoTimeout(20);
+            path.feedback(60,50);
+            set(path,"moving",true);
+            path.relayArrived(1);
+            set(session,"samplePaths",true);
+            set(session,"in",new DataInputStream(in));
+            set(session,"backupDelay",300_000_000L);
+            set(session,"backupBackoff",36_000_000L);
+            set(session,"nextBackupProbe",System.nanoTime()+2_000_000_000L);
+            if(session.canRequestCopy(2,System.nanoTime()))throw new AssertionError("Ignored slow route cooldown");
+            set(session,"nextBackupProbe",0L);
+            long[] requested={0};
+            set(session,"out",new ByteArrayOutputStream(){
+                @Override public void write(byte[] control){
+                    if(control[8]==34)requested[0]=(System.nanoTime()-path.timing.started)/1_000_000L;
+                }
+            });
+            boolean shared=previouslyActive && !live;
+            if(!shared){out.writeInt(2);out.writeInt(0);out.flush();}
+            if(previouslyActive){
+                long t=System.nanoTime();
+                for(int i=2;i>=0;i--)session.log.relayPulse((int)(t/1_000_000L)-50*i,t-50_000_000L*i);
+            }
+            var read=new java.util.concurrent.FutureTask<Long>(()->{
+                if(path.read(2,session)!=null || path.copyRequests!=(shared?0:1))
+                    throw new AssertionError("Unexpected copy count: "+path.copyRequests);
+                return (System.nanoTime()-path.timing.started)/1_000_000L;
+            });
+            new Thread(read).start();
+            for(int i=0;live && i<9 && !read.isDone();i++){
+                Thread.sleep(50);
+                if(i==0){
+                    long t=System.nanoTime();
+                    session.log.relayPulse((int)(t/1_000_000L),t);
+                    continue;
+                }
+                out.writeInt(0);out.writeInt(-4);out.writeInt((int)(System.nanoTime()/1_000_000L));out.flush();
+            }
+            long elapsed=read.get(2,java.util.concurrent.TimeUnit.SECONDS);
+            if(path.wholeRequests!=(shared?0:1))
+                throw new AssertionError("Wrong speculative UDP repair count: "+path.wholeRequests);
+            if(previouslyActive && !live && path.receiptRepeats!=5)
+                throw new AssertionError("Expected five spaced receipts during shared silence");
+            if(live ? requested[0]<70 || requested[0]>=150 : shared ? requested[0]!=0 : requested[0]<160)
+                throw new AssertionError("Unexpected backup request time: "+requested[0]);
+            System.out.println("Backup after slow route, live="+live+": "+requested[0]+" ms");
+            return elapsed;
+        }
+    }
+
     private static void stalledRelay(boolean first) throws Exception {
         var local=InetAddress.getLoopbackAddress();
         try(var session=new LanSession();var in=new PipedInputStream();
@@ -163,33 +442,73 @@ public final class RelayRepairTest {
             ctor.setAccessible(true);
             DirectVideo path=ctor.newInstance(udp,new byte[76],1);
             path.fastRepair=session.tryDirectVideo=session.preferHevc=true;
+            if(first)path.probes=session.log;
             set(session,"media",path);
-            set(session,"number",first?4803:4809);
+            set(session,"number",first?4802:4809);
             set(session,"onRelay",true);
-            if(first)set(session,"replayNext",4804);
+            if(first)set(session,"replayNext",4803);
             set(session,"in",new DataInputStream(in));
             set(session,"out",new ByteArrayOutputStream());
-            path.startProbes();
+            // A second failure follows immediately after UDP resumed. The
+            // previous TLS marker is still behind a blocked relay read.
+            path.resume();
+            var previous=new java.util.concurrent.FutureTask<Void>(()->null);
             var p=new LanSession.Picture();
+            if(first){
+                set(session,"draining",previous);
+                path.startHandoff(4803);
+                // The first challenge is lost. A late original beats TLS but
+                // cannot send a fast receipt until Windows proves the switch.
+                sendParts(host,udp,4803,new byte[]{0,0,1,2,1},-1,0,1,0x01000000);
+                session.read(p);
+                if(!p.udp || p.id!=4803)throw new AssertionError("Lost original during replay");
+                sendParts(host,udp,4805,new byte[]{0,0,1,2,1},-1,0,1,0x01000000);
+            }else path.pause(4809);
             var read=new java.util.concurrent.FutureTask<Void>(()->{session.read(p);return null;});
             new Thread(read).start();
             var mac=javax.crypto.Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(new byte[32],"HmacSHA256"));
-            for(int i=0;i<2;i++){
+            int samples=0,repairs=0,receipts=0;
+            long firstChallenge=0,lost=0;
+            for(int i=0;i<2;){
                 var probe=new DatagramPacket(new byte[45],45);
                 host.receive(probe);
                 byte[] reply=probe.getData();
-                if(probe.getLength()!=41 || reply[0]!=(first?4:2))throw new AssertionError("Premature return");
+                if(first && probe.getLength()==37){
+                    mac.update(reply,0,5);
+                    if(i!=1 || ByteBuffer.wrap(reply).getInt()!=4803 || ++receipts!=1 ||
+                            !java.util.Arrays.equals(mac.doFinal(),java.util.Arrays.copyOfRange(reply,5,37)))
+                        throw new AssertionError("Unconfirmed or incorrect cumulative UDP receipt");
+                    continue;
+                }
+                if(first && probe.getLength()==40){
+                    var repair=ByteBuffer.wrap(reply);
+                    if(i!=1 || repair.getInt()!=4804 || repair.getInt()!=-6 || ++repairs!=1)
+                        throw new AssertionError("Unexpected handoff repair");
+                    continue;
+                }
+                boolean sample=first && reply[0]==2;
+                if(probe.getLength()!=41 || (!sample && reply[0]!=(first?4:2)))throw new AssertionError("Premature return");
+                if(first && !sample && lost==0){lost=ByteBuffer.wrap(reply).getLong(1);continue;}
                 reply[0]++;
-                if(first)ByteBuffer.wrap(reply).putInt(9,4805);
-                int n=first?13:9;
+                if(first && !sample)ByteBuffer.wrap(reply).putInt(9,4805);
+                int n=first && !sample?13:9;
                 mac.update(reply,0,n);
                 mac.doFinal(reply,n);
                 var response=new DatagramPacket(reply,n+32,udp.getLocalSocketAddress());
                 host.send(response);
+                if(sample){samples++;continue;}
+                long sent=ByteBuffer.wrap(reply).getLong(1);
+                if(i==0)firstChallenge=sent;
+                else if(first && (sent-firstChallenge<75_000_000L || sent-firstChallenge>=150_000_000L))
+                    throw new AssertionError("Fast handoff did not use two spaced challenges");
                 if(i==0)host.send(response); // A replay cannot count as the second challenge.
+                i++;
             }
             if(first){
+                if(firstChallenge-lost<75_000_000L || firstChallenge-lost>=240_000_000L)
+                    throw new AssertionError("Late UDP traffic did not expedite the lost challenge");
+                if(samples<1 || repairs!=1 || receipts!=1)throw new AssertionError("Missing UDP sample, receipt or handoff repair");
                 var request=new DatagramPacket(new byte[40],40);
                 host.receive(request);
                 var bytes=ByteBuffer.wrap(request.getData());
@@ -197,15 +516,13 @@ public final class RelayRepairTest {
                     throw new AssertionError("Wrong UDP return boundary");
             }
             int hevc=0x01000000;
-            byte[] idr=java.util.HexFormat.of().parseHex(
-                    "0000000140010c01ffff21600000030090000003000003007bac09"+
-                    "0000000142010121600000030090000003000003007ba003c0801107cb96b4a421192e30142020202080000003008000001e04"+
-                    "000000014401c1f7c0cc90000000012601af0a60fa");
+            byte[] idr=HEVC_IDR;
             if(first)sendParts(host,udp,4810,new byte[]{0,0,1,2,1},-1,0,1,hevc);
             sendParts(host,udp,4811,idr,-1,0,1,hevc);
             read.get(2,java.util.concurrent.TimeUnit.SECONDS);
             if(!p.udp || !p.hevc || p.id!=4811)throw new AssertionError("Did not bypass the stalled relay");
             if(first){
+                previous.run();
                 out.writeInt(0);out.writeInt(-3);out.writeInt(4806);
                 out.writeInt(hevc|idr.length);out.writeLong(0);out.write(idr);
             }
@@ -251,13 +568,19 @@ public final class RelayRepairTest {
                 }
             });
             var p=new LanSession.Picture();
+            set(session,"samplePaths",true);
+            out.writeInt(0);out.writeInt(-4);out.writeInt(50);out.flush();
             session.read(p);
             if(!p.udp || p.id!=2 || p.data[0]!=2)throw new AssertionError("Lost in-flight UDP");
             out.writeInt(2);out.writeInt(13);out.write(record);
-            out.writeInt(1);out.writeLong(0);out.writeByte(3);out.flush();
+            out.writeInt(0x13000001);out.writeLong(0);
+            byte[] timing=new byte[20];timing[8]=(byte)(128+60);
+            out.write(timing);out.writeByte(3);out.flush();
             session.read(p);
-            if(p.udp || p.id!=3 || p.data[0]!=3 || path.copyWins!=0)
+            if(p.udp || p.id!=3 || p.data[0]!=3 || path.copyWins!=0 || p.fps!=60)
                 throw new AssertionError("Replayed the duplicate or broke relay framing");
+            if(!session.log.report().contains("Inactive probes TLS / UDP 1 / 0"))
+                throw new AssertionError("Lost relay pulse before handoff");
 
             // The final tagged repair can be followed by a restart instead
             // of the next dependent picture. Only a configured IDR can jump.
@@ -270,11 +593,13 @@ public final class RelayRepairTest {
             byte[] idr=java.util.HexFormat.of().parseHex(
                 "000000016742c02a95a01e0089f97016a020202800001f40000ea60078e1550000000168ce3c800000016588");
             out.writeInt(0);out.writeInt(-3);out.writeInt(12);
-            out.writeInt(0x80000000|idr.length);out.writeLong(0);out.write(idr);out.flush();
+            out.writeInt(0x96000000|idr.length);out.writeLong(0);
+            byte[] delivery=new byte[28];delivery[8]=(byte)(128+60);delivery[27]=42;
+            out.write(delivery);out.write(idr);out.flush();
             session.read(p);
             if(p.id!=4 || p.udp)throw new AssertionError("Lost tagged repair");
             session.read(p);
-            if(p.id!=12 || p.udp || path.abandoned!=7 || path.restarts!=1)
+            if(p.id!=12 || p.udp || path.abandoned!=7 || path.restarts!=1 || p.fps!=60 || p.timing[27]!=42)
                 throw new AssertionError("Incorrect relay restart sequence");
             // Leave picture 13 and the switch marker on a stalled relay.
             // A dependent 14 cannot skip it. A self-contained 15 can.
@@ -316,6 +641,13 @@ public final class RelayRepairTest {
             path.fastRepair=true;
             set(session,"backupDelay",800_000_000L);
             set(session,"nextBackupProbe",Long.MAX_VALUE);
+            if(!singleHole){
+                path.feedback(60,44);
+                set(path,"moving",true);
+                path.probes=session.log;
+                long t=System.nanoTime();
+                for(int i=2;i>=0;i--)session.log.relayPulse(200-50*i,t-50_000_000L*i);
+            }
             // Block two complete successors behind either a missing
             // reference or one missing fragment of a small reference.
             var packets=new DatagramPacket[singleHole?4:3];
@@ -355,6 +687,8 @@ public final class RelayRepairTest {
             new Thread(sender).start();
             byte[] head=path.read(2,session);
             sender.get();
+            if(!singleHole && path.refreshRequests!=1)
+                throw new AssertionError("Late UDP progress on a quiet relay should allow a single refresh");
             if(head==null || head[12]!=2 || path.read(3,session)[12]!=3 || path.read(4,session)[12]!=4)
                 throw new AssertionError("Switched away from a progressing UDP repair");
         }
@@ -419,8 +753,23 @@ public final class RelayRepairTest {
     }
 
     public static void main(String[] args) throws Exception {
+        String code="aB0_9-12".repeat(8);
+        String[] invite=LanSession.splitInternetInvitation(" 1.2.3.4:4567#"+code+"\n");
+        if(!invite[0].equals("1.2.3.4:4567") || !invite[1].equals(code))throw new AssertionError("Invitation split");
+        for(String invalid:new String[]{"1.2.3.4:4567","1.2.3.4:4567#"+code+"!", "127.0.0.1:4567#"+code}){
+            try {LanSession.splitInternetInvitation(invalid);throw new AssertionError("Accepted invalid Internet invitation");}
+            catch(IOException expected){}
+        }
+        System.out.println("PASS Internet invitations require a public relay address and complete code");
+        relayFirst();
+        pairedPaths();
+        long live=silentUdp(true,true), quiet=silentUdp(false,false), shared=silentUdp(false,true);
+        if(live<320 || quiet<420 || live>=quiet || shared<560 || shared>=700)
+            throw new AssertionError("Handoff waits: "+live+" / "+quiet+" / "+shared);
+        System.out.println("PASS silent UDP with live / unknown / stalled TLS after "+live+" / "+quiet+" / "+shared+" ms");
         staggeredLoss();
-        blockedStripe();
+        blockedStripe(false);
+        blockedStripe(true);
         longHole();
         activeRoute(false);
         activeRoute(true);

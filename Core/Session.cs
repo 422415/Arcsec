@@ -65,6 +65,9 @@ public static class Session
     private const uint TimingMask = 0x0200_0000;
     private const uint Hevc420Mask = 0x0100_0000;
     private const uint RelayRepairMask = 0x0080_0000;
+    // Negotiated only on the phone video path, which never uses sparse desktop records.
+    private const uint PathTimingMask = 0x1000_0000;
+    private const uint DeliveryTimingMask = ScrollMask;
     public const int MaximumScroll = 64 * 1024;
     public const int MaximumMixedText = 272 * 1024;
     public const int MaximumStillText = 512 * 1024;
@@ -88,14 +91,17 @@ public static class Session
         Action? allowLargeHevc444 = null, NearbyPairing? nearby = null, Action<bool>? setHevc420 = null,
         bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null)
     {
-        if (internet && (invitation is not null || nearby is not null ||
+        bool internetInvite = invitation is { IsInternet: true };
+        if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
+            throw new InvalidOperationException("An Internet invitation is for one view-only connection without enrollment.");
+        if (internet && !internetInvite && (invitation is not null || nearby is not null ||
             device is not { PeerFingerprint.Length: 32, RememberPeer: null }))
             throw new InvalidOperationException("Internet access requires a previously paired viewer.");
         if (listener.LocalEndpoint is not IPEndPoint bound ||
             (internet ? !bound.Address.Equals(IPAddress.Loopback) : !LanAddress.IsPrivate(bound.Address))
-            || (nearby is null ? expectedViewer is null || !LanAddress.IsPrivate(expectedViewer)
+            || (!internetInvite && (nearby is null ? expectedViewer is null || !LanAddress.IsPrivate(expectedViewer)
                 : expectedViewer is not null || invitation is null || nearby.PrefixLength is < 1 or > 32 ||
-                    device is not { PeerFingerprint: null, RememberPeer: not null }))
+                    device is not { PeerFingerprint: null, RememberPeer: not null })))
             throw new InvalidOperationException("Sharing requires an explicitly bound private IPv4 address and a private viewer address.");
         using var expired = CancellationTokenSource.CreateLinkedTokenSource(stop);
         if (invitation is not null)
@@ -136,7 +142,7 @@ public static class Session
                 handshake.CancelAfter(TimeSpan.FromSeconds(internet ? 10 : 5));
                 await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
                     ServerCertificateContext = credentials, EnabledSslProtocols = internet ? SslProtocols.Tls13 : Protocols,
-                    AllowRenegotiation = false, AllowTlsResume = device is null,
+                    AllowRenegotiation = false, AllowTlsResume = !internet && device is null,
                     ClientCertificateRequired = device is not null,
                     CertificateChainPolicy = device is null ? null : PinnedChainPolicy()
                 }, handshake.Token);
@@ -148,10 +154,13 @@ public static class Session
                 try
                 {
                     await tls.ReadExactlyAsync(hello, handshake.Token);
-                    directVideo = internet && hello.AsSpan().SequenceEqual("LNI3"u8);
-                    directRequested = directVideo || (internet && hello.AsSpan().SequenceEqual("LNI2"u8));
-                    if ((!directRequested && !hello.AsSpan(0, 4).SequenceEqual(internet ? InternetVersion : nearby is not null ? NearbyPairing.Version : device is null ? Version : DeviceVersion))
-                        || (nearby is null && invitation is not null && !CryptographicOperations.FixedTimeEquals(hello.AsSpan(4), invitation.Pairing.Token)))
+                    directVideo = internetInvite ? hello.AsSpan(0, 4).SequenceEqual("LNV3"u8)
+                        : internet && hello.AsSpan().SequenceEqual("LNI3"u8);
+                    directRequested = directVideo || (internet && !internetInvite && hello.AsSpan().SequenceEqual("LNI2"u8));
+                    bool validVersion = directRequested || hello.AsSpan(0, 4).SequenceEqual(
+                        internetInvite ? "LNV1"u8 : internet ? InternetVersion :
+                        nearby is not null ? NearbyPairing.Version : device is null ? Version : DeviceVersion);
+                    if (!validVersion || (nearby is null && invitation is not null && !invitation.TryConsume(hello.AsSpan(4))))
                     {
                         report?.Invoke($"Pairing rejected from {peer}. Check the app version and invitation.");
                         continue;
@@ -169,10 +178,10 @@ public static class Session
                 continue;
             }
 
-            // Consume the invitation once a paired viewer asks, even if the host declines.
+            // A valid request closes the one-use listener even if the host declines.
             if (invitation is not null)
             {
-                invitation.Pairing.Dispose();
+                if (nearby is not null) invitation.Pairing.Dispose();
                 listener.Stop();
             }
             using var decision = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -186,7 +195,7 @@ public static class Session
             }
             else decision.CancelAfter(TimeSpan.FromSeconds(30));
             // The relay is local. Display the saved viewer identity only after both pins and the Internet hello.
-            var accepted = await approve(internet ? expectedViewer! : peer, decision.Token);
+            var accepted = await approve(internet && !internetInvite ? expectedViewer! : peer, decision.Token);
             if (accepted && invitation is not null && device?.RememberPeer is { } remember)
                 remember(tls.RemoteCertificate!.GetCertHash(HashAlgorithmName.SHA256));
             await tls.WriteAsync(new byte[] { accepted ? (byte)1 : (byte)0 }, stop);
@@ -204,8 +213,11 @@ public static class Session
                     ?? retry?.RunAsync(tls, receipts.Attach, Arrived, lifetime!.Token);
                 try
                 {
-                    await ReceiveInputAsync(tls, grant, requestJpeg, setHevc444, allowLargeHevc444, receipts,
-                        () => Volatile.Write(ref viewerDrawsPointer, 1), token, setHevc420);
+                    Task Input(CancellationToken ct) => ReceiveInputAsync(tls, grant, requestJpeg, setHevc444,
+                        allowLargeHevc444, receipts, () => Volatile.Write(ref viewerDrawsPointer, 1), ct, setHevc420);
+                    if (direct?.Video is not null || retry is not null)
+                        await RunDuplexAsync(Input, ct => receipts.ProbeRelayAsync(tls, ct), token);
+                    else await Input(token);
                 }
                 finally
                 {
@@ -267,6 +279,37 @@ public static class Session
         public volatile bool RelayRepairEnabled;
         public volatile bool RelayWindowEnabled;
         public volatile bool RelayRefreshEnabled;
+        public readonly TaskCompletionSource PathTiming = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public volatile bool DeliveryTimingRequested;
+        public volatile bool WaitReasonRequested;
+        // Only the direct route has two possible TLS writers. UDP sends and
+        // receipt processing never wait for the sampler.
+        public readonly SemaphoreSlim RelayWriter = new(1, 1);
+        public TimeSpan CopyTime, SwitchTime, RoomTime;
+        public TimeSpan RepairQueueTime;
+        public TimeSpan AckWaitTime, WakeTime, StageTime, WriterWaitTime;
+        private long repairQueued;
+        public bool ReturnPending;
+
+        public async Task ProbeRelayAsync(Stream tls, CancellationToken stop)
+        {
+            await PathTiming.Task.WaitAsync(stop);
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+            var pulse = new byte[12];
+            BinaryPrimitives.WriteInt32BigEndian(pulse.AsSpan(4), -4);
+            while (await timer.WaitForNextTickAsync(stop))
+            {
+                if (!RelayWriter.Wait(0)) continue;
+                try
+                {
+                    lock (sync)
+                        if (Video is null || ReturnPending || resumeAt != 0 || repairAt != 0 || Video.CopyPending) continue;
+                    BinaryPrimitives.WriteInt32BigEndian(pulse.AsSpan(8), Environment.TickCount);
+                    await tls.WriteAsync(pulse, stop);
+                }
+                finally { RelayWriter.Release(); }
+            }
+        }
         private bool allowParity;
 
         public void EnableParity()
@@ -278,11 +321,22 @@ public static class Session
             }
         }
 
+        public void EnablePathTiming()
+        {
+            lock (sync)
+            {
+                if ((Video ?? suspended) is { } path) path.PathTiming = true;
+                else if (Retry is null) return;
+                PathTiming.TrySetResult();
+            }
+        }
+
         public void Attach(DirectVideo path)
         {
             lock (sync)
             {
                 path.ForwardErrorCorrection = allowParity;
+                path.PathTiming = PathTiming.Task.IsCompletedSuccessfully;
                 if (RelayRepairEnabled) EnableHints(path);
                 suspended = path;
                 firstRelay = 1;
@@ -307,8 +361,7 @@ public static class Session
                     !CanRefresh || currentCodec != FrameCodec.Hevc420 || sent - received >= DirectVideo.Window) return;
                 earlyReturn = true;
                 resumeAt = boundary;
-                room?.TrySetResult();
-                room = null;
+                WakeSender(RoomExit.Route);
             }
         }
 
@@ -325,12 +378,11 @@ public static class Session
                     refreshFor = id;
                 }
                 else lastBuffered = Stopwatch.GetTimestamp();
-                room?.TrySetResult();
-                room = null;
+                WakeSender(refresh ? RoomExit.Refresh : RoomExit.Buffered);
             }
         }
 
-        public void RefreshIfBlocked(bool motionStalled = false, uint previousReceipt = 0, bool longMotionStall = false)
+        public void RefreshIfBlocked(bool motionStalled = false, uint previousReceipt = 0, double drainWaitMs = 0)
         {
             if (RequestKeyFrame is null) return;
             lock (sync)
@@ -340,13 +392,14 @@ public static class Session
                 if (Video is null || resumeAt != 0) return;
                 // Keep predicting through ordinary ACK batches. After a long
                 // capture jump the delta can dwarf an independent picture.
-                bool drainingBatch = previousReceipt != 0 && received - previousReceipt >= 4 && Pending <= 2;
+                bool drainingBatch = previousReceipt != 0 && received > previousReceipt &&
+                    received - previousReceipt >= 4 && Pending <= 2;
                 bool resumeMotion = motionStalled && received < sent &&
                     ((RecentProgress && Pending <= 4 && !drainingBatch) ||
                      (lastBuffered != 0 && Stopwatch.GetElapsedTime(lastBuffered).TotalMilliseconds <= 60 &&
                       Video.BufferedAfter(sent - Pending) >= 2));
                 bool restart = CanRefresh && currentCodec == FrameCodec.Hevc420 &&
-                    (resumeMotion || (longMotionStall && drainingBatch && RecentProgress)) &&
+                    (resumeMotion || (drainWaitMs >= 160 && drainingBatch && RecentProgress)) &&
                     (lastRefresh == 0 || Stopwatch.GetElapsedTime(lastRefresh).TotalSeconds >= 2);
                 if (!restart && (missing <= received || !Video.NeedsRefresh(missing))) return;
                 lastRefresh = Stopwatch.GetTimestamp();
@@ -363,8 +416,8 @@ public static class Session
                 if (!RelayWindowEnabled || Video is null || resumeAt != 0 || repairAt != 0 ||
                     hintedRepair != 0 || id <= lastRepair || id <= received || id > sent) return;
                 hintedRepair = repairAt = id;
-                room?.TrySetResult();
-                room = null;
+                repairQueued = Stopwatch.GetTimestamp();
+                WakeSender(RoomExit.Repair);
             }
         }
 
@@ -393,8 +446,8 @@ public static class Session
                     (repairAt != 0 && (!RelayWindowEnabled || id < repairAt + DirectVideo.RepairWindow)) ||
                     id <= lastRepair || id > sent + 1) throw new InvalidDataException("Unexpected relay repair request.");
                 lastRepair = repairAt = id;
-                room?.TrySetResult();
-                room = null;
+                repairQueued = Stopwatch.GetTimestamp();
+                WakeSender(RoomExit.Repair);
             }
         }
 
@@ -405,8 +458,7 @@ public static class Session
                 if (Video is null || resumeAt != 0 || next <= received || next > sent + 1) return;
                 relayCache = RelayWindowEnabled ? cache : 0;
                 resumeAt = next;
-                room?.TrySetResult();
-                room = null;
+                WakeSender(RoomExit.Route);
             }
         }
 
@@ -416,8 +468,7 @@ public static class Session
             {
                 if (suspended is null || resumeAt != 0 || relayPicture > sent || relayPicture < firstRelay) return;
                 resumeAt = relayPicture;
-                room?.TrySetResult();
-                room = null;
+                WakeSender(RoomExit.Route);
             }
         }
 
@@ -460,9 +511,21 @@ public static class Session
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
             deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            await AcquireWriterAsync(deadline.Token);
+            try
+            {
+                var pending = await SwitchRouteLockedAsync(tls, deadline.Token, restart);
+                ReturnPending = pending is not null;
+                return pending;
+            }
+            finally { RelayWriter.Release(); }
+        }
+
+        private async Task<byte[]?> SwitchRouteLockedAsync(SslStream tls, CancellationToken stop, bool restart)
+        {
             byte[]? marker = null;
             if (Video is { } direct)
-                await direct.ResumeAsync(tls, resumeAt, relayCache, deadline.Token, restart);
+                await direct.ResumeAsync(tls, resumeAt, relayCache, stop, restart);
             else
             {
                 // A zero-length picture on TLS is reserved for an explicitly requested
@@ -480,6 +543,7 @@ public static class Session
                 resumeAt = 0;
                 refreshFor = 0;
                 lastWindowStall = lastBuffered = progressAt = 0;
+                lastWasStallKey = false;
                 baselineMs = receiptMs = latestMs = null;
                 extraPictures = 0;
                 startupThrough = sent;
@@ -487,7 +551,7 @@ public static class Session
             // A verified UDP IDR can be sent before the ordered marker. A
             // dependent picture must leave its relay references in order.
             if (restart) return marker;
-            if (marker is not null) await tls.WriteAsync(marker, deadline.Token);
+            if (marker is not null) await tls.WriteAsync(marker, stop);
             return null;
         }
 
@@ -509,8 +573,27 @@ public static class Session
         private double? baselineMs;
         private readonly long approvedAt = Stopwatch.GetTimestamp();
         private double initialMs;
-        private TaskCompletionSource? room;
+        // Wire values in the upper three bits of the negotiated pending byte.
+        internal enum RoomExit : byte { None, Ack, Repair, Buffered, Refresh, Route, Probe, StallProbe }
+        internal RoomExit LastRoomExit;
+        private TaskCompletionSource<(long At, RoomExit Reason)>? room;
+        // Timestamp the signal under sync, before the capture thread resumes.
+        // Repair and route requests also wake it without advancing the ACK.
+        private void WakeSender(RoomExit reason)
+        {
+            room?.TrySetResult((Stopwatch.GetTimestamp(), reason));
+            room = null;
+        }
+
+        public async ValueTask AcquireWriterAsync(CancellationToken stop)
+        {
+            long start = Stopwatch.GetTimestamp();
+            await RelayWriter.WaitAsync(stop);
+            WriterWaitTime += Stopwatch.GetElapsedTime(start);
+        }
         private int extraPictures;
+        private uint stallProbeThrough, feedbackProbeThrough;
+        private bool lastWasStallKey;
         private uint extendedThrough;
         private long progressAt;
         public bool RecentProgress
@@ -542,12 +625,16 @@ public static class Session
             uint? blockedAt = null;
             while (true)
             {
-                Task? available = null;
+                Task<(long At, RoomExit Reason)>? available = null;
+                bool stallProbe = false, feedbackProbe = false;
+                uint feedbackMark = 0;
                 int delay = 6000;
                 uint repair;
+                long queued;
                 lock (sync)
                 {
                     repair = repairAt;
+                    queued = repairQueued;
                     repairAt = 0;
                     if (repair == 0)
                     {
@@ -560,8 +647,8 @@ public static class Session
                         double oldest = through < sent ? Stopwatch.GetElapsedTime(timestamps[(through + 1) % History]).TotalMilliseconds : 0;
                         bool full = through < sent && DeliveryBudgetFull(Video is not null, ms, targetMbps, oldest, outstanding);
                         double delayLimit = ms + 2 * VideoAdaptation.RisingDelayMs;
-                        bool healthyBeforeGap = full && received >= fps && progressAt != 0 &&
-                            latestMs < delayLimit && receiptMs < delayLimit;
+                        double feedback = Math.Max(latestMs ?? double.PositiveInfinity, receiptMs ?? double.PositiveInfinity);
+                        bool healthyBeforeGap = full && received >= fps && progressAt != 0 && feedback < delayLimit;
                         if (Video is null) limit = Math.Min(limit, 10);
                         if (Video is { } path && RelayWindowEnabled)
                         {
@@ -575,7 +662,8 @@ public static class Session
                             // IDR slot only for a confirmed, still missing head.
                             if (refreshFor == 0 && buffered >= 2 && received != 0 && through == received &&
                                 CanRefresh && currentCodec == FrameCodec.Hevc420 && fps >= 50 &&
-                                oldest >= 100 && lastBuffered != 0 && Stopwatch.GetElapsedTime(lastBuffered).TotalMilliseconds <= 60 &&
+                                oldest >= (buffered >= 4 ? 75 : 100) && lastBuffered != 0 &&
+                                Stopwatch.GetElapsedTime(lastBuffered).TotalMilliseconds <= 60 &&
                                 (lastRefresh == 0 || Stopwatch.GetElapsedTime(lastRefresh).TotalSeconds >= 2) &&
                                 path.NeedsRefresh(through + 1))
                                 refreshFor = through + 1;
@@ -602,10 +690,23 @@ public static class Session
                                 // When a batch drains the window, the last one or
                                 // two timestamps can still be hundreds of ms old.
                                 // Spend one new ACK without another probe timeout.
-                                bool drained = blockedAt is uint start && received - start >= 4 &&
-                                    Pending <= 2 && RecentProgress &&
+                                // Even at moderate HEVC rates a partial ACK can
+                                // leave a group older than the usual age limit.
+                                // Replace one acknowledged picture within the
+                                // normal byte budget and the short-pause age cap.
+                                bool drained = blockedAt is uint start && received > start && RecentProgress &&
+                                    ((received - start >= 4 && Pending <= 2) ||
+                                     (targetMbps >= 2 && received >= fps &&
+                                      Pending <= limit && oldest < 260)) &&
                                     !DeliveryBudgetFull(true, ms, targetMbps, 0, withProbe);
-                                if (advancing || paced || drained)
+                                // An ACK for part of the pre-probe group can leave
+                                // its oldest timestamp stale. Permit one successor
+                                // to a verified stall IDR, within the byte window.
+                                bool recovering = lastWasStallKey && received > stallProbeThrough &&
+                                    RecentProgress && buffered == 0 && Pending <= 10 &&
+                                    Stopwatch.GetElapsedTime(timestamps[sent % History]).TotalMilliseconds < 320 &&
+                                    withProbe <= Math.Min(128 * 1024, Math.Max(48 * 1024, targetMbps * 125 * 200));
+                                if (advancing || paced || drained || recovering)
                                 {
                                     extendedThrough = received;
                                     return false;
@@ -668,6 +769,15 @@ public static class Session
                         bool probeGroup = full && Video is not null && CanRefresh && currentCodec == FrameCodec.Hevc420 &&
                             fps >= 50 && firstPicture == 1 && received == 0 && sent is >= 5 and < 12 &&
                             oldest + probeMs < 300 && withProbe <= Math.Min(96_000, targetMbps * 125 * 250);
+                        // A 60 -> 45 fps step can age a small group past the
+                        // ACK deadline. Let one successor elicit feedback,
+                        // reserving the refresh slot and pricing its bytes.
+                        if (full && Video is not null && CanRefresh && currentCodec == FrameCodec.Hevc420 &&
+                            fps is >= 45 and < 50 && targetMbps is >= 1 and <= 2 &&
+                            baselineMs.HasValue && progressAt != 0 && extraPictures == 0 &&
+                            Pending is >= 5 and <= 8 && sent - received < DirectVideo.Window - 1 &&
+                            oldest + probeMs < 220 && withProbe <= targetMbps * 125 * 200)
+                            probeGroup = true;
                         if (full && motion && Video is not null && currentCodec == FrameCodec.Hevc420 && targetMbps >= 1 &&
                             Pending >= 5 && progressAt != 0)
                         {
@@ -708,12 +818,52 @@ public static class Session
                              (received >= firstRelay && sent == startupThrough && Pending is 1 or 2 && extraPictures == 0));
                         bool directProbe = (!full || probeAge || probeGroup) && Video is not null &&
                             extraPictures < (motion && !full ? 3 : 2) && sent - received < DirectVideo.Window - (motion ? 1 : 0);
-                        if (relayProbe || directProbe)
+                        // After the ordinary probes, a missing ACK can leave both
+                        // sides waiting. Budget one independent picture per real
+                        // high-water mark, leaving the reference window intact.
+                        stallProbe = !directProbe && motion && Video is not null &&
+                            currentCodec == FrameCodec.Hevc420 && targetMbps >= 1 &&
+                            progressAt != 0 && received >= fps && received > Math.Max(stallProbeThrough, replacedThrough) &&
+                            Pending is >= 5 and <= 12 && sent - received < DirectVideo.Window - 1 &&
+                            outstanding + 32 * 1024 <= Math.Min(192 * 1024, Math.Max(64 * 1024, targetMbps * 125 * 300)) &&
+                            (lastRefresh == 0 || Stopwatch.GetElapsedTime(lastRefresh).TotalSeconds >= 2);
+                        // Before the first new relay receipt, allow one spaced
+                        // successor for the whole detour. Replayed UDP receipts
+                        // cannot renew it. Keep the byte and history reserves.
+                        bool detour = Video is null && suspended is not null && firstRelay > 1 &&
+                            received <= startupThrough;
+                        feedbackMark = detour ? startupThrough : received;
+                        feedbackProbe = !directProbe && !relayProbe && !stallProbe && CanRefresh &&
+                            currentCodec == FrameCodec.Hevc420 && fps >= 50 && targetMbps >= 1 &&
+                            received >= fps && feedbackMark > feedbackProbeThrough &&
+                            ((detour && Pending is 5 or 6) || (progressAt != 0 && received > replacedThrough)) &&
+                            sent - received < DirectVideo.Window - 1 &&
+                            (Video is not null
+                                ? Pending is >= 1 and <= 12 &&
+                                  withProbe <= Math.Min(128 * 1024, Math.Max(48 * 1024, targetMbps * 125 * 200))
+                                : suspended is not null && (detour || received >= firstRelay) && Pending is >= 1 and <= 6 &&
+                                  withProbe <= 36_000);
+                        if (relayProbe || directProbe || stallProbe || feedbackProbe)
                         {
                             // A repair can wake the writer without clearing any
                             // send slots. Keep the original probe deadline.
                             if (probeStart == 0) probeStart = Stopwatch.GetTimestamp();
+                            // The phone made progress during this wait but even
+                            // the next unacknowledged picture is already stale.
+                            // Spend the same single IDR allowance immediately.
+                            bool resumed = received > blockedAt.Value && RecentProgress && oldest >= 150;
                             int interval = (motion && !full || probeGroup || relayProbe) ? probeMs : 2 * probeMs;
+                            if (feedbackProbe) interval = 275;
+                            else if (stallProbe)
+                            {
+                                // Give a previously clear route two feedback trips
+                                // and one frame. Keep the longer allowance for a
+                                // thin link or a queue that was already growing.
+                                interval = 200;
+                                if (resumed) interval = 0;
+                                else if (healthyBeforeGap && targetMbps >= 2)
+                                    interval = Math.Clamp((int)Math.Ceiling(2 * feedback + 1000.0 / fps), 110, 200);
+                            }
                             delay = Math.Max(0, interval - (int)Stopwatch.GetElapsedTime(probeStart).TotalMilliseconds);
                         }
                     }
@@ -724,9 +874,15 @@ public static class Session
                     // when the UDP send window is full. Keep I/O outside sync.
                     using var write = CancellationTokenSource.CreateLinkedTokenSource(stop);
                     write.CancelAfter(TimeSpan.FromSeconds(4));
-                    await Video!.CopyToRelayAsync(tls, repair, RelayWindowEnabled, write.Token);
+                    await AcquireWriterAsync(write.Token);
+                    long start = Stopwatch.GetTimestamp();
+                    RepairQueueTime += Stopwatch.GetElapsedTime(queued, start);
+                    try { await Video!.CopyToRelayAsync(tls, repair, RelayWindowEnabled, write.Token); }
+                    finally { RelayWriter.Release(); }
+                    CopyTime += Stopwatch.GetElapsedTime(start);
                     continue;
                 }
+                long waitingAt = Stopwatch.GetTimestamp();
                 try
                 {
                     var timeout = TimeSpan.FromMilliseconds(delay);
@@ -753,22 +909,38 @@ public static class Session
                             }
                             await tick;
                             if (Stopwatch.GetElapsedTime(start) >= timeout) break;
+                            long staging = Stopwatch.GetTimestamp();
                             stage();
+                            StageTime += Stopwatch.GetElapsedTime(staging);
                         }
                         timeout -= Stopwatch.GetElapsedTime(start);
                         if (timeout < TimeSpan.Zero) timeout = TimeSpan.Zero;
                     }
-                    await available.WaitAsync(timeout, stop);
+                    var signal = await available.WaitAsync(timeout, stop);
+                    // An ACK can race the release of sync before we start waiting.
+                    long at = Math.Max(waitingAt, signal.At);
+                    LastRoomExit = signal.Reason;
+                    if (signal.Reason == RoomExit.Ack) AckWaitTime += Stopwatch.GetElapsedTime(waitingAt, at);
+                    WakeTime += Stopwatch.GetElapsedTime(at);
                 }
-                catch (TimeoutException) when (delay <= 80)
+                catch (TimeoutException) when (delay <= 80 || stallProbe || feedbackProbe)
                 {
                     lock (sync)
                     {
                         if (room?.Task != available) continue;
                         extraPictures++;
-                        return false;
+                        if (feedbackProbe) feedbackProbeThrough = feedbackMark;
+                        LastRoomExit = stallProbe ? RoomExit.StallProbe : RoomExit.Probe;
+                        if (stallProbe)
+                        {
+                            stallProbeThrough = received;
+                            lastRefresh = Stopwatch.GetTimestamp();
+                        }
                     }
+                    if (stallProbe) RequestKeyFrame!();
+                    return false;
                 }
+                finally { RoomTime += Stopwatch.GetElapsedTime(waitingAt); }
             }
         }
         public volatile bool SparseVideoRequested;
@@ -814,7 +986,7 @@ public static class Session
                     ? sent : 0;
         }
 
-        public uint Sending(long began, FrameCodec codec)
+        public uint Sending(long began, FrameCodec codec, bool stallKey = false)
         {
             lock (sync)
             {
@@ -830,6 +1002,7 @@ public static class Session
                 detailRequested = detailAttempted = false;
                 uint pending = Pending;
                 timestamps[++sent % History] = began;
+                lastWasStallKey = stallKey;
                 return pending;
             }
         }
@@ -860,8 +1033,7 @@ public static class Session
                 // Delayed cumulative feedback alone cannot prove a missing
                 // reference. Only RecoveryProgress can request a direct IDR.
                 if (count > replacedThrough) extraPictures = 0;
-                room?.TrySetResult();
-                room = null;
+                WakeSender(RoomExit.Ack);
                 if (sent - count >= History) return 0;
                 sentAt = timestamps[count % History];
                 elapsed = Stopwatch.GetElapsedTime(sentAt).TotalMilliseconds;
@@ -893,6 +1065,7 @@ public static class Session
                       OldestPendingAge = Video is not null && baselineMs.HasValue && Pending > 0
                           ? Stopwatch.GetElapsedTime(timestamps[(sent - Pending + 1) % History]) : null,
                       WireBytes = Video?.TakeWireBytes() ?? 0,
+                      SharedPause = Video?.TakeSharedPause() ?? false,
                       DirectMedia = Video is not null,
                       RelayFallback = Video is null && (suspended is not null || Retry is not null),
                       AcceptsSparseVideo = SparseVideoRequested, AcceptsMixedText = MixedTextRequested,
@@ -905,7 +1078,7 @@ public static class Session
         Action<VideoDelivery>? videoDelivery, Func<TimeSpan, CancellationToken, ValueTask>? waitForFrame,
         Func<CancellationToken, ValueTask<bool>>? waitForSource, Func<bool>? confirmUnchanged, Func<Task<ReadOnlyMemory<byte>>>? stillText, CancellationToken stop)
     {
-        var header = new byte[HeaderSize + PointerSize + 12];
+        var header = new byte[HeaderSize + PointerSize + 12 + 8 + 8];
         long previousSend = 0;
         VideoDelivery previous = default;
         static ushort Tenths(TimeSpan duration) => (ushort)Math.Clamp(duration.Ticks / 1000, 0, ushort.MaxValue);
@@ -962,7 +1135,9 @@ public static class Session
             if (resuming)
             {
                 recovery = receipts.CaptureRouteRefresh(capture, lastTargetMbps);
+                long switching = Stopwatch.GetTimestamp();
                 returnMarker = await receipts.SwitchRouteAsync(tls, stop, recovery is { } candidate && DirectVideo.Independent(candidate));
+                receipts.SwitchTime += Stopwatch.GetElapsedTime(switching);
                 deadline = now = Stopwatch.GetTimestamp();
                 if (recovery is null) continue;
             }
@@ -1020,7 +1195,7 @@ public static class Session
             bool motion = !resuming && rate >= 50 && previous.SendInterval > TimeSpan.Zero;
             receipts.RefreshIfBlocked(motion && lastTargetMbps >= 1 && previous.SendInterval.TotalMilliseconds < 50 &&
                 waitMs >= (lastTargetMbps < 1.5 ? 180 : lastTargetMbps <= 2 ? 110 : 80),
-                previous.ReceiptNumber, longMotionStall: motion && lastTargetMbps >= 2 && waitMs >= 200);
+                previous.ReceiptNumber, drainWaitMs: motion && lastTargetMbps >= 2 ? waitMs : 0);
             // A rejected refresh is still a reference for future pictures.
             // Send it after ordinary replay instead of encoding a second time.
             var frame = recovery ?? capture();
@@ -1059,6 +1234,9 @@ public static class Session
             }
             var began = Stopwatch.GetTimestamp();
             var sendInterval = previousSend == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(previousSend, began);
+            bool measure = receipts.PathTiming.Task.IsCompletedSuccessfully && receipts.TimingRequested &&
+                encoded.Codec is FrameCodec.Hevc420 or FrameCodec.H264;
+            bool independent = (measure || receipts.Video is not null) && DirectVideo.Independent(encoded);
             if (receipts.TimingRequested)
             {
                 // The gap begins at the preceding send. Include that write's duration
@@ -1073,10 +1251,37 @@ public static class Session
                 // marks quarter-Mb/s units for fractional mobile targets.
                 header[headerLength + 9] = encoded.TargetMbps % 1 == 0
                     ? (byte)encoded.TargetMbps : (byte)(128 | (int)(encoded.TargetMbps * 4));
-                header[headerLength + 10] = (byte)Math.Min(255, previous.PendingFrames ?? 0);
+                int backlog = previous.PendingFrames ?? 0;
+                header[headerLength + 10] = measure && receipts.DeliveryTimingRequested && receipts.WaitReasonRequested
+                    ? (byte)(Math.Min(31, backlog) | ((int)receipts.LastRoomExit << 5))
+                    : (byte)Math.Min(255, backlog);
                 header[headerLength + 11] = (byte)Math.Min(255, previous.ReceiptTime?.TotalMilliseconds ?? 0);
+                if (measure && independent) header[headerLength + 8] |= 0x80;
                 headerLength += 12;
+                if (measure)
+                {
+                    flags |= PathTimingMask;
+                    BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength), Tenths(receipts.RoomTime));
+                    BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 2), Tenths(receipts.CopyTime));
+                    BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 4), Tenths(receipts.SwitchTime));
+                    BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 6), Tenths(receipts.RepairQueueTime));
+                    headerLength += 8;
+                    if (receipts.DeliveryTimingRequested)
+                    {
+                        flags |= DeliveryTimingMask;
+                        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength), Tenths(receipts.AckWaitTime));
+                        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 2), Tenths(receipts.WakeTime));
+                        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 4), Tenths(receipts.StageTime));
+                        BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 6), Tenths(receipts.WriterWaitTime));
+                        headerLength += 8;
+                    }
+                }
             }
+            receipts.RoomTime = receipts.CopyTime = receipts.SwitchTime = receipts.RepairQueueTime = TimeSpan.Zero;
+            bool stallKey = independent && encoded.Codec == FrameCodec.Hevc420 &&
+                receipts.LastRoomExit == VideoReceipts.RoomExit.StallProbe;
+            receipts.LastRoomExit = default;
+            receipts.AckWaitTime = receipts.WakeTime = receipts.StageTime = receipts.WriterWaitTime = TimeSpan.Zero;
             previousSend = began;
             if (receipts.Video is not null && receipts.RelayRepairEnabled) flags |= RelayRepairMask;
             BinaryPrimitives.WriteUInt32BigEndian(header, (uint)data.Length | flags);
@@ -1084,7 +1289,7 @@ public static class Session
             using var write = CancellationTokenSource.CreateLinkedTokenSource(stop);
             write.CancelAfter(TimeSpan.FromSeconds(4));
             lastConfirmation = 0;
-            uint pending = receipts.Sending(began, encoded.Codec);
+            uint pending = receipts.Sending(began, encoded.Codec, stallKey);
             bool split = false;
             TimeSpan paced = TimeSpan.Zero;
             if (receipts.Video is { } udp)
@@ -1092,13 +1297,32 @@ public static class Session
                 if (encoded.Scroll || !encoded.MixedText.IsEmpty || encoded.Codec == FrameCodec.Hevc444)
                     throw new InvalidDataException("Unexpected desktop-only format on the phone stream.");
                 paced = await udp.SendAsync(header.AsMemory(0, headerLength), data, rate, write.Token, waitForFrame,
-                    pending, encoded.TargetMbps, DirectVideo.Independent(encoded), hevc: encoded.Codec == FrameCodec.Hevc420,
-                    recentProgress: receipts.RecentProgress, returning: resuming,
+                    pending, encoded.TargetMbps, independent, hevc: encoded.Codec == FrameCodec.Hevc420,
+                    recentProgress: receipts.RecentProgress, returning: resuming, stallKey: stallKey,
                     afterStall: !resuming && now - beforeRoom >= interval / 2 && sendInterval.TotalMilliseconds >= 50,
                     previous: now - beforeRoom >= interval / 2 || sendInterval.TotalMilliseconds > 2500.0 / rate
                         ? default : previous);
-                if (returnMarker is not null) await tls.WriteAsync(returnMarker, write.Token);
-                if (udp.CopyPending) await udp.ContinueCopyAsync(tls, write.Token);
+                if (returnMarker is not null || udp.CopyPending)
+                {
+                    await receipts.AcquireWriterAsync(write.Token);
+                    long start = Stopwatch.GetTimestamp();
+                    try
+                    {
+                        if (returnMarker is not null)
+                        {
+                            await tls.WriteAsync(returnMarker, write.Token);
+                            receipts.ReturnPending = false;
+                            receipts.SwitchTime += Stopwatch.GetElapsedTime(start);
+                        }
+                        if (udp.CopyPending)
+                        {
+                            start = Stopwatch.GetTimestamp();
+                            await udp.ContinueCopyAsync(tls, write.Token);
+                            receipts.CopyTime += Stopwatch.GetElapsedTime(start);
+                        }
+                    }
+                    finally { receipts.RelayWriter.Release(); }
+                }
             }
             else
             {
@@ -1173,7 +1397,7 @@ public static class Session
                     or InputKind.AcceptLargeMixedText or InputKind.AcceptScroll or InputKind.RequestH264
                     or InputKind.RequestFrameTiming or InputKind.AcceptHevc420 or InputKind.ResumeRelay or InputKind.AcceptXor12
                     or InputKind.ResumeUdp or InputKind.VideoArrived or InputKind.RelayRepair or InputKind.AcceptRelayWindow
-                    or InputKind.AcceptRelayRefresh
+                    or InputKind.AcceptRelayRefresh or InputKind.AcceptPathTiming or InputKind.AcceptDeliveryTiming or InputKind.AcceptWaitReason
                     or InputKind.RetryCandidate1 or InputKind.RetryCandidate2 or InputKind.RetryCandidate3
                     or InputKind.DisplayedFrame or InputKind.LocalCursor or InputKind.RequestStillText)
                 {
@@ -1193,6 +1417,12 @@ public static class Session
                             receipts.ScrollRequested = true;
                         else if (input.Kind == InputKind.RequestFrameTiming)
                             receipts.TimingRequested = true;
+                        else if (input.Kind == InputKind.AcceptPathTiming)
+                            receipts.EnablePathTiming();
+                        else if (input.Kind == InputKind.AcceptDeliveryTiming)
+                            receipts.DeliveryTimingRequested = true;
+                        else if (input.Kind == InputKind.AcceptWaitReason)
+                            receipts.WaitReasonRequested = true;
                         else if (input.Kind == InputKind.AcceptXor12)
                             receipts.EnableParity();
                         else if (input.Kind is >= InputKind.RetryCandidate1 and <= InputKind.RetryCandidate3)

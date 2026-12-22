@@ -37,6 +37,7 @@ final class Playback {
     private volatile Exception failure;
     private MediaCodec codec;
     private VideoConfig config;
+    private boolean adaptiveHevc;
     private String description;
     private int width,height;
     private final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -44,7 +45,11 @@ final class Playback {
     private static final class Frame {
         final long time,permission;
         final int id,x,y,bytes,fps;
-        Frame(LanSession.Picture p){time=p.arrived;permission=p.permission;id=p.id;x=p.x;y=p.y;bytes=p.size;fps=p.fps;}
+        final VideoConfig format;
+        Frame(LanSession.Picture p,VideoConfig format){
+            time=p.arrived;permission=p.permission;id=p.id;x=p.x;y=p.y;bytes=p.size;fps=p.fps;
+            this.format=format;
+        }
     }
 
     Playback(LanSession session,Surface target,Display display) {
@@ -99,8 +104,14 @@ final class Playback {
         format.setInteger(MediaFormat.KEY_PRIORITY,0);
         codec=MediaCodec.createDecoderByType(mime);
         MediaCodecInfo decoder=codec.getCodecInfo();
-        boolean lowLatency=decoder.getCapabilitiesForType(mime)
-                .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency);
+        MediaCodecInfo.CodecCapabilities caps=decoder.getCapabilitiesForType(mime);
+        adaptiveHevc=next.hevc && caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
+                && caps.getVideoCapabilities().isSizeSupported(1920,1080);
+        if(adaptiveHevc){
+            format.setInteger(MediaFormat.KEY_MAX_WIDTH,1920);
+            format.setInteger(MediaFormat.KEY_MAX_HEIGHT,1080);
+        }
+        boolean lowLatency=caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency);
         if(lowLatency)format.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
         String type=next.hevc?"HEVC 4:2:0":"H.264";
         session.log.event(type+" "+next.width+"x"+next.height+" "+decoder.getName()+
@@ -128,7 +139,13 @@ final class Playback {
                     }
                     VideoConfig next=VideoConfig.changes(p.data,p.size,p.hevc,config);
                     offset=0;
-                    if(next!=config){open(next);offset=next.slice;}
+                    if(next!=config){
+                        // Adaptive Surface decoding needs the new parameter sets
+                        // and the random access picture in a single input buffer.
+                        if(adaptiveHevc && config!=null && next.hevc &&
+                                (next.width!=config.width || next.height!=config.height))config=next;
+                        else {open(next);offset=next.slice;}
+                    }
                 }
             }
             if(p!=null && decoding.size()<16){
@@ -139,7 +156,7 @@ final class Playback {
                     input.put(p.data,offset,p.size-offset);
                     long pts=Math.max(receivedPts+1,p.arrived/1000);
                     receivedPts=pts;
-                    decoding.put(pts,new Frame(p));
+                    decoding.put(pts,new Frame(p,config));
                     codec.queueInputBuffer(index,0,p.size-offset,pts,0);
                     free.add(p);p=null;
                 }
@@ -153,10 +170,15 @@ final class Playback {
                     }
                     Frame f=decoding.remove(info.presentationTimeUs);
                     if(f==null) throw new IOException("Unexpected video output timestamp.");
+                    // Old-size output can still be in flight after a resize.
+                    if(f.format.width!=width || f.format.height!=height){
+                        session.log.event("Adaptive HEVC resize to "+f.format.width+"x"+f.format.height);
+                        format(f.format.width,f.format.height,description);
+                    }
                     long now=System.nanoTime();
                     int queued=decoding.size()+ready.size()+(p==null?0:1);
                     long hold=info.size>0?pacer.hold(now,f.time,f.fps,display.refreshPeriod(),
-                            queued,session.interacting(now)):-1;
+                            queued,session.interacting(now)):FramePacer.EMPTY;
                     boolean draw=hold>=0;
                     if(draw)codec.releaseOutputBuffer(index,now+hold);
                     else codec.releaseOutputBuffer(index,false);
@@ -184,12 +206,12 @@ final class Playback {
         Canvas c=surface.lockHardwareCanvas();
         try {c.drawBitmap(b,null,new Rect(0,0,c.getWidth(),c.getHeight()),paint);}
         finally {surface.unlockCanvasAndPost(c);}
-        completed(new Frame(p),true,0);
+        completed(new Frame(p,null),true,0);
     }
 
     private void completed(Frame f,boolean draw,long hold) throws IOException {
         long now=System.nanoTime();
-        session.log.completed(now,draw,hold);
+        session.log.completed(now,draw,hold,f.id);
         bytes+=f.bytes;
         if(draw){
             session.submitted(f.permission,now);

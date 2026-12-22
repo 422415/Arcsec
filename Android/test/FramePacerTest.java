@@ -59,6 +59,11 @@ public final class FramePacerTest {
         if(hold>FAST/2 || after!=0 || 53*MS+after-hold>=50*MS)
             throw new AssertionError("Failed to smooth a short cluster within half a refresh");
 
+        var mild=new FramePacer();
+        for(long at:new long[]{0,36*MS,72*MS,72*MS+SLOW,72*MS+2*SLOW,72*MS+3*SLOW,72*MS+4*SLOW})
+            hold=mild.hold(at+8*MS,at,60,FAST,0,false);
+        if(hold<=0 || hold>FAST/2)throw new AssertionError("Wrong reserve after modest jitter");
+
         var isolated=new FramePacer();
         isolated.hold(8*MS,0,60,FAST,0,false);
         if(isolated.hold(78*MS,70*MS,60,FAST,0,false)!=0)
@@ -88,6 +93,21 @@ public final class FramePacerTest {
            clusters.hold(279*MS,271*MS,60,FAST,0,false)!=0)
             throw new AssertionError("Carried a playback reserve across input");
 
+        // Jitter persists after two short stalls. A third gap comes after
+        // the usual 220 ms reserve has expired.
+        var uneven=new FramePacer();
+        uneven.hold(8*MS,0,60,FAST,0,false);
+        uneven.hold(68*MS,60*MS,60,FAST,0,false);
+        uneven.hold(128*MS,120*MS,60,FAST,0,false);
+        long arrivalTime=120*MS;
+        for(int i=1;i<=16;i++){
+            arrivalTime+=i%2==1?20*MS:13*MS;
+            hold=uneven.hold(arrivalTime+8*MS,arrivalTime,60,FAST,0,false);
+            if(hold<0 || hold>8*MS)throw new AssertionError("Exceeded the 16 ms receipt budget");
+        }
+        if(hold<=3*MS || hold>FAST/2 || uneven.hold(arrivalTime+61*MS,arrivalTime+53*MS,60,FAST,0,false)!=0)
+            throw new AssertionError("Failed to smooth the third gap within half a refresh");
+
         var bursts=new FramePacer();
         bursts.hold(8*MS,0,60,FAST,0,false);
         for(long at:new long[]{60*MS,120*MS}){
@@ -109,7 +129,33 @@ public final class FramePacerTest {
                 throw new AssertionError("Compressed a short burst onto the same display target");
             prev=target;
         }
-        for(int i=1;i<=14;i++){
+        var flush=new FramePacer();
+        flush.hold(8*MS,0,60,FAST,0,false);
+        prev=0;
+        for(int i=0;i<5;i++){
+            long arrival=110*MS+i*MS,now=118*MS+3*i*MS;
+            long delay=flush.hold(now,arrival,60,FAST,4-i,false);
+            long target=now+delay;
+            if(delay<0 || (i==0 && delay!=0) || target-prev<FAST/2 || target-arrival>23*MS+FAST/3)
+                throw new AssertionError("Lost a catch-up target or exceeded its budget");
+            prev=target;
+        }
+        if(flush.hold(150*MS,142*MS,60,FAST,0,true)!=0)
+            throw new AssertionError("Held input after a flush");
+        // The first decode completed with only one successor visible.
+        // The remaining pictures arrived before the second decode finished.
+        var growing=new FramePacer();
+        growing.hold(8*MS,0,60,FAST,0,false);
+        prev=0;
+        for(int i=0;i<5;i++){
+            long arrival=110*MS+i*MS,now=118*MS+2*i*MS;
+            long delay=growing.hold(now,arrival,60,FAST,i==0?1:4-i,false);
+            long target=now+delay;
+            if(delay<0 || (i==0 && delay!=0) || target-prev<FAST/2 || target-arrival>23*MS)
+                throw new AssertionError("Lost a growing burst or extended its deadline");
+            prev=target;
+        }
+        for(int i=1;i<=11;i++){
             long at=123*MS+i*SLOW;
             hold=bursts.hold(at+8*MS,at,60,FAST,0,false);
             if(hold<0 || hold+8*MS>16*MS)throw new AssertionError("Carried burst latency into steady motion");

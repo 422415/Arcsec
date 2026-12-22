@@ -18,6 +18,7 @@ public readonly record struct VideoDelivery(FrameCodec Codec, TimeSpan WriteTime
     public bool WaitedForRoom { get; init; }
     public bool RelayFallback { get; init; }
     public bool DirectMedia { get; init; }
+    public bool SharedPause { get; init; }
 }
 
 /// <summary>Adjusts encoding targets from delivery pressure without counting stationary content as low bandwidth.</summary>
@@ -34,9 +35,11 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
     private const int WindowSize = 12;
     private int framesMeasured, congested, blocked, clear, clearReceipts, stableWindows, congestedWindows;
     private int risingDelay, backoffPictures, stalledPictures;
+    private int flushRemaining;
+    private double previousExtra;
     private bool queueGrew;
     private int recentOutage;
-    private bool inOutage, cautiousIncrease;
+    private bool inOutage, clusteredOutage, cautiousIncrease, recoveringHighRate;
     private FrameCodec? previousCodec;
     public bool CanAdjustBitrate { get; private set; } = true;
 
@@ -46,8 +49,6 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
     private long windowBytes, windowWireBytes;
     private double windowSeconds, fullSizeMbps, overheadMbps;
     private bool onBackup, wasDirect;
-    private int hevcSlowWindows, hevcRetryPictures, hevcHandoffs;
-    public bool PreferAvc { get; private set; }
     private double returnMbps;
     private int relayPictures;
     private uint lastReceipt;
@@ -75,9 +76,9 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             if (delivery.Codec is not (FrameCodec.H264 or FrameCodec.Hevc420)) ReducedResolution = false;
             previousCodec = delivery.Codec;
             clearReceipts = 0;
-            risingDelay = backoffPictures = stalledPictures = 0;
+            flushRemaining = risingDelay = backoffPictures = stalledPictures = 0;
             recentOutage = 0;
-            inOutage = cautiousIncrease = false;
+            inOutage = clusteredOutage = cautiousIncrease = recoveringHighRate = false;
             wasDirect = false;
             returnMbps = 0;
             FramesPerSecond = Math.Min(FramesPerSecond, fpsLimit);
@@ -99,24 +100,13 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             // Keep the encoder and its reference chain alive across transitions.
             bool fromDirect = wasDirect;
             wasDirect = delivery.DirectMedia;
-            if (delivery.Codec == FrameCodec.Hevc420 && delivery.DirectMedia &&
-                hevcRetryPictures > 0 && --hevcRetryPictures == 0)
-                hevcHandoffs = 0;
             if (onBackup != delivery.RelayFallback)
             {
                 onBackup = delivery.RelayFallback;
-                hevcSlowWindows = 0;
-                if (onBackup && fromDirect && delivery.Codec == FrameCodec.Hevc420)
-                {
-                    // Two short detours can belong to the same radio stall.
-                    // Count them within one fixed window of direct motion.
-                    if (hevcHandoffs++ == 0) hevcRetryPictures = fpsLimit * 10;
-                    if (hevcHandoffs >= 3) PreferAvc = true;
-                }
                 clearReceipts = 0;
-                risingDelay = backoffPictures = stalledPictures = 0;
+                flushRemaining = risingDelay = backoffPictures = stalledPictures = 0;
                 recentOutage = 0;
-                inOutage = cautiousIncrease = false;
+                inOutage = clusteredOutage = cautiousIncrease = recoveringHighRate = false;
                 framesMeasured = congested = blocked = clear = stableWindows = congestedWindows = 0;
                 windowBytes = 0;
                 fullSizeMbps = overheadMbps = 0;
@@ -167,18 +157,37 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             // flight, act on two distinct late receipts or a full send window.
             if (backoffPictures > 0) backoffPictures--;
             bool stalled = false;
+            bool flushing = false;
             if (framesMeasured == 1) queueGrew = false;
             if (delivery.DirectMedia && delivery.BaselineReceiptTime is { } floor && CanAdjustBitrate)
             {
                 int inFlight = (int)Math.Ceiling(floor.TotalMilliseconds / period);
                 int queued = (delivery.PendingFrames ?? 0) - inFlight;
+                // A shared outage can be confirmed a receipt after the window
+                // filled. Do not count a draining backlog as fresh congestion.
+                // Pause quality increases too, until clear motion is measured.
+                if (directHevc && delivery.SharedPause && newReceipt &&
+                    (risingDelay == 0 || extra < previousExtra))
+                {
+                    flushRemaining = 6;
+                    stableWindows = 0;
+                }
+                else if (!newReceipt || extra >= previousExtra || delivery.WaitedForRoom)
+                    flushRemaining = 0;
+                if (flushRemaining > 0)
+                {
+                    flushing = true;
+                    flushRemaining--;
+                    if (queued <= 1 || extra < RisingDelayMs) flushRemaining = 0;
+                }
+                previousExtra = extra;
                 // When acknowledgments stop altogether the last sample still
                 // looks healthy. Act before the window fills, but only if the
                 // queue has grown and its oldest picture is overdue.
-                stalled = queued >= 3 && delivery.OldestPendingAge is { } age &&
+                stalled = !flushing && queued >= 3 && delivery.OldestPendingAge is { } age &&
                     (age - floor).TotalMilliseconds >= Math.Max(35, 2 * period);
                 stalledPictures = stalled ? stalledPictures + 1 : 0;
-                if (newReceipt) risingDelay = extra >= RisingDelayMs && queued >= 2 ? risingDelay + 1 : 0;
+                if (newReceipt) risingDelay = !flushing && extra >= RisingDelayMs && queued >= 2 ? risingDelay + 1 : 0;
                 if (risingDelay >= 2) queueGrew = true;
                 // A 200 ms radio pause can end between two congestion
                 // windows. Count distinct outages only after the queue drains.
@@ -189,10 +198,10 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 bool longWait = delivery.WaitedForRoom && (delivery.SendInterval - floor).TotalMilliseconds >= outageMs;
                 // A recovered queue can look clear by the end of this window.
                 // Test a smaller first increase after a direct HEVC stall.
-                if (directHevc && delivery.WaitedForRoom && delivery.SendInterval.TotalMilliseconds >= outageMs)
+                if (!flushing && directHevc && delivery.WaitedForRoom && delivery.SendInterval.TotalMilliseconds >= outageMs)
                     cautiousIncrease = queueGrew = true;
                 if (queued <= 1 && newReceipt && !longWait) inOutage = false;
-                if (!inOutage && (longWait || (queued >= 4 && delivery.OldestPendingAge is { } oldest &&
+                if (!flushing && !inOutage && (longWait || (queued >= 4 && delivery.OldestPendingAge is { } oldest &&
                     (oldest - floor).TotalMilliseconds >= outageMs)))
                 {
                     // Full-size HEVC needs room for motion after a pause. Only
@@ -207,7 +216,11 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                         backoffPictures = FramesPerSecond;
                     }
                     inOutage = true;
-                    if (directHevc) cautiousIncrease = true;
+                    if (directHevc)
+                    {
+                        cautiousIncrease = true;
+                        if (recentOutage > 0) clusteredOutage = true;
+                    }
                     recentOutage = 3 * FramesPerSecond;
                     stableWindows = 0;
                 }
@@ -230,6 +243,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 else if (BitrateMbps > InternetBitrateMbps && backoffPictures == 0 &&
                     (urgent || risingDelay >= 2 || (delivery.WaitedForRoom && queued >= 4 && stalled)))
                 {
+                    if (directHevc) recoveringHighRate = true;
                     BitrateMbps = Math.Max(InternetBitrateMbps, Math.Floor(BitrateMbps * .75));
                     backoffPictures = 60;
                     risingDelay = stableWindows = 0;
@@ -260,9 +274,10 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     }
                 }
             }
-            if (delivery.WaitedForRoom || write >= period) blocked++;
-            if (delivery.WaitedForRoom || write >= period || (newReceipt && extra > 60 && (!delivery.DirectMedia || stalled || risingDelay > 0))) congested++;
-            else if (!stalled && delivery.ReceiptTime.HasValue && extra < 35 && write < period * 0.5)
+            bool busyWriter = (delivery.WaitedForRoom && !flushing) || write >= period;
+            if (busyWriter) blocked++;
+            if (busyWriter || (newReceipt && extra > 60 && (!delivery.DirectMedia || stalled || risingDelay > 0))) congested++;
+            else if (!flushing && !stalled && delivery.ReceiptTime.HasValue && extra < 35 && write < period * 0.5)
             {
                 clear++;
                 if (newReceipt && delivery.ReceiptNumber != 0) clearReceipts++;
@@ -276,22 +291,6 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             windowWireBytes += delivery.WireBytes;
             windowSeconds += delivery.SendInterval.TotalSeconds;
             if (framesMeasured < WindowSize) return;
-            if (delivery.Codec == FrameCodec.Hevc420 && !PreferAvc)
-            {
-                // Count sustained transport backpressure, not a quiet desktop,
-                // the opening picture, or a lone delayed acknowledgement.
-                bool struggling = blocked >= 3 && windowSeconds > WindowSize / (fpsLimit * .6);
-                hevcSlowWindows = struggling ? hevcSlowWindows + 1 : 0;
-                // Give the direct encoder a chance to deliver at the lower
-                // target before committing to AVC for the rest of the call.
-                if (hevcSlowWindows >= 3 &&
-                    (!delivery.DirectMedia || !CanAdjustBitrate || BitrateMbps <= EmergencyBitrateMbps))
-                {
-                    PreferAvc = true;
-                    BitrateMbps = Math.Min(BitrateMbps, InternetStartupMbps);
-                    return;
-                }
-            }
             // A pause or an idle desktop must not look like cheap 1080p.
             // Price full-size motion at the last sustained delivery rate,
             // including parity, retransmissions and tagged relay copies.
@@ -308,6 +307,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             bool busy = windowBytes * 8 * FramesPerSecond >= BitrateMbps * 650_000 * WindowSize;
             if (blocked >= 3 || congested >= 6)
             {
+                if (directHevc && BitrateMbps >= InternetBitrateMbps) recoveringHighRate = true;
                 stableWindows = 0;
                 congestedWindows++;
                 // Require sustained pressure across windows. Exhaust the rate
@@ -316,12 +316,11 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 bool keepSize = delivery.DirectMedia && !ReducedResolution &&
                     fullSizeMbps is > 0 and <= EmergencyBitrateMbps;
                 int pressureWindows = keepSize && BitrateMbps == MinimumBitrateMbps ? 3 : 2;
-                // Evaluate the cheaper full-size stream before paying for
-                // an encoder restart and a new set of parameter frames.
-                // HEVC can still carry full-size motion below 2 Mb/s.
-                // Try the cheaper tiers before reopening the encoder.
+                // Give full-size HEVC a measurement at the lower rate before
+                // incurring a resolution change and its new reference frame.
+                bool resizeBudget = directHevc ? BitrateMbps < FullSizeHevcFloorMbps : BitrateMbps <= EmergencyBitrateMbps;
                 if (CanAdjustBitrate && delivery.DirectMedia && !ReducedResolution && !keepSize &&
-                    BitrateMbps <= (directHevc ? FullSizeHevcFloorMbps : EmergencyBitrateMbps) && congestedWindows >= pressureWindows)
+                    resizeBudget && congestedWindows >= pressureWindows)
                 {
                     ReducedResolution = true;
                     fullSizeMbps = 0;
@@ -362,15 +361,28 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 bool canProbe = restoring ? drained : starting && FramesPerSecond == fpsLimit
                     ? drained && measured && (busy || wireMbps >= 1)
                     : busy || FramesPerSecond < fpsLimit;
+                // After congestion at high rates, a large picture can look
+                // busy even while its packets are still draining. Require
+                // sustained delivery before probing above 5 Mb/s again.
+                bool highRateProbe = directHevc && recoveringHighRate && !ReducedResolution &&
+                    FramesPerSecond == fpsLimit && BitrateMbps >= InternetBitrateMbps;
+                if (highRateProbe && (!drained || !measured || wireMbps > BitrateMbps * 1.15))
+                    canProbe = false;
                 if (measured && overheadMbps > .2 * BitrateMbps && wireMbps > BitrateMbps)
                     canProbe = false;
                 // A pair of late, queued ACKs can drain before the last
                 // sample. Rebuild confidence before the next HEVC rate probe.
+                // After clustered stalls require two extra seconds of clear,
+                // drained video at full cadence before probing a higher rate.
+                bool settlingCluster = clusteredOutage && directHevc && !ReducedResolution &&
+                    FramesPerSecond == fpsLimit && BitrateMbps >= outageFloor;
                 if (delivery.Codec == FrameCodec.Hevc420 && FramesPerSecond == fpsLimit &&
-                    (queueGrew || (directHevc && recentOutage > 0 && BitrateMbps >= outageFloor)))
+                    (queueGrew || (directHevc && recentOutage > 0 && BitrateMbps >= outageFloor) ||
+                     (settlingCluster && !drained)))
                     stableWindows = 0;
                 else if (clear >= (restoring ? 8 : 9) && blocked <= 1 && canProbe) stableWindows++;
-                else stableWindows = restoring ? Math.Max(0, stableWindows - 1) : 0;
+                else stableWindows = restoring && !settlingCluster ? Math.Max(0, stableWindows - 1) : 0;
+                int extraWindows = settlingCluster ? (2 * fpsLimit + WindowSize - 1) / WindowSize : 0;
                 if (FramesPerSecond < fpsLimit)
                 {
                     if (delivery.DirectMedia ? stableWindows >= 1 && drained : stableWindows >= 2)
@@ -379,7 +391,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                         stableWindows = 0;
                     }
                 }
-                else if (CanAdjustBitrate && restoring && drained && stableWindows >= 4 &&
+                else if (CanAdjustBitrate && restoring && drained && stableWindows >= 4 + extraWindows &&
                     (recentOutage == 0 || (BitrateMbps < outageFloor && backoffPictures == 0)))
                 {
                     // Restore HEVC at the proven rate. Avoid raising the
@@ -390,7 +402,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     else
                     {
                         BitrateMbps += cautiousIncrease || BitrateMbps < EmergencyBitrateMbps ? .25 : .5;
-                        cautiousIncrease = false;
+                        cautiousIncrease = clusteredOutage = false;
                         if (BitrateMbps >= 4) ReducedResolution = false;
                     }
                     stableWindows = 0;
@@ -400,11 +412,12 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     // Keep the same clear-route climb from 3 to 5 Mb/s, with
                     // a smaller change while the first HEVC frames settle.
                     bool halfStep = starting && delivery.Codec == FrameCodec.Hevc420 && fpsLimit >= 50;
-                    if (stableWindows >= (halfStep ? 5 : 10))
+                    if (stableWindows >= (highRateProbe ? 20 : halfStep ? 5 : 10) + extraWindows)
                     {
-                        double step = halfStep ? .5 : 1;
+                        double step = highRateProbe || halfStep ? .5 : 1;
                         BitrateMbps = Math.Min(12, BitrateMbps + (cautiousIncrease ? step / 2 : step));
-                        cautiousIncrease = false;
+                        if (highRateProbe) recoveringHighRate = false;
+                        cautiousIncrease = clusteredOutage = false;
                         stableWindows = 0;
                     }
                 }

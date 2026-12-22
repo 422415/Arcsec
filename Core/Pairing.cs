@@ -69,6 +69,8 @@ public sealed class Pairing : IDisposable
 public sealed class Invitation : IDisposable
 {
     private readonly bool ownsCertificate;
+    private bool consumed;
+    public bool IsInternet { get; }
     internal X509Certificate2 Certificate { get; }
     internal Pairing Pairing { get; }
     internal DateTimeOffset Expires { get; }
@@ -76,12 +78,29 @@ public sealed class Invitation : IDisposable
 
     public Invitation() : this(null) { }
 
-    public Invitation(X509Certificate2? deviceIdentity)
+    public Invitation(X509Certificate2? deviceIdentity) : this(deviceIdentity, false) { }
+
+    public static Invitation CreateInternet() => new(null, true);
+
+    private Invitation(X509Certificate2? deviceIdentity, bool internet)
     {
-        Expires = DateTimeOffset.UtcNow.AddMinutes(2);
+        IsInternet = internet;
+        Expires = DateTimeOffset.UtcNow.AddMinutes(internet ? 15 : 2);
         ownsCertificate = deviceIdentity is null;
         Certificate = deviceIdentity ?? CreateIdentity(Expires.AddMinutes(10));
         Pairing = new Pairing(RandomNumberGenerator.GetBytes(16), Certificate.GetCertHash(HashAlgorithmName.SHA256));
+    }
+
+    internal bool TryConsume(ReadOnlySpan<byte> token)
+    {
+        lock (Pairing)
+        {
+            if (consumed || DateTimeOffset.UtcNow >= Expires ||
+                !CryptographicOperations.FixedTimeEquals(token, Pairing.Token)) return false;
+            consumed = true;
+            Pairing.Dispose();
+            return true;
+        }
     }
 
     public static X509Certificate2 CreateDeviceIdentity() => CreateIdentity(DateTimeOffset.UtcNow.AddYears(5), true);

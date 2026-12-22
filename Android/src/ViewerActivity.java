@@ -114,7 +114,7 @@ public final class ViewerActivity extends Activity {
         ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.launcher);
         header.addView(icon,style.dp(46),style.dp(46));style.space(header,12);
         header.addView(style.label("Arcsec",23,INK,true),flex());
-        TextView tag=style.label("Local network",13,TEAL,true);
+        TextView tag=style.label("LAN + Internet",13,TEAL,true);
         tag.setBackground(style.box(0xff133532,18));
         int d=style.dp(10);tag.setPadding(d,d/2,d,d/2);header.addView(tag);
         body.addView(header,fill());
@@ -125,7 +125,9 @@ public final class ViewerActivity extends Activity {
         style.space(body,28);
         body.addView(style.label("Connect to a PC",26,INK,true),fill());
         style.space(body,8);
-        body.addView(style.label("Pair once with Start pairing on the PC. For a saved PC, leave Arcsec open and tap Connect here.",15,DIM,false));
+        body.addView(style.label("Use an Internet invitation to view once, or pair nearby to save a PC.",15,DIM,false));
+        style.space(body,12);
+        body.addView(style.button("Internet invitation",false,()->internet("Internet invitation",null)),fill());
         if(message!=null){
             style.space(body,14);
             TextView m=style.label(message,15,INK,false);
@@ -146,7 +148,7 @@ public final class ViewerActivity extends Activity {
         list=style.column();body.addView(list,fill());
         status=style.label("",14,DIM,false);style.space(body,8);body.addView(status,fill());
         style.space(body,22);
-        body.addView(style.button("Enter address or invitation",false,this::manual),fill());
+        body.addView(style.button("Enter LAN address or invitation",false,this::manual),fill());
         style.space(body,20);
         body.addView(style.label("Viewer settings",17,INK,true));
         option(body,"control","Use attached keyboard and mouse when allowed",true);
@@ -194,17 +196,20 @@ public final class ViewerActivity extends Activity {
     }
 
     private void internet(String name,String ip){
+        boolean invited=ip==null;
         LinearLayout form=style.column();
         int pad=style.dp(22);form.setPadding(pad,pad/2,pad,0);
-        form.addView(style.label("On "+name+", choose Stop sharing, then Try Internet. Enter its temporary address. The Pinggy relay can see network addresses and traffic volume.",15,DIM,false));
+        String help=invited?"Choose Invite over Internet on the PC. Paste the private invitation within 15 minutes for one view-only session. Only use invitations from someone you trust."
+                :"On "+name+", choose Stop sharing, then Try Internet. Enter its temporary address.";
+        form.addView(style.label(help+" The Pinggy relay can see network addresses and traffic volume.",15,DIM,false));
         EditText endpoint=new EditText(this);
-        endpoint.setHint("Address and port");
+        endpoint.setHint(invited?"Paste Internet invitation":"Address and port");
         endpoint.setSingleLine();
-        endpoint.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        endpoint.setInputType(InputType.TYPE_CLASS_TEXT|(invited?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_VARIATION_URI));
         endpoint.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         form.addView(endpoint,fill());
         CheckBox feedback=new CheckBox(this);
-        feedback.setText("Try direct encrypted video (PC 0.12+). Both devices check their addresses with Cloudflare STUN. Control stays on the relay.");
+        feedback.setText("Try direct encrypted video. Both devices check their addresses with Cloudflare STUN and share them with each other.");
         feedback.setChecked(true);
         form.addView(feedback,fill());
         CheckBox fec=new CheckBox(this);
@@ -233,13 +238,19 @@ public final class ViewerActivity extends Activity {
             if(!active || current!=null)return;
             String destination=endpoint.getText().toString().trim();
             try {
-                LanSession.relayAddress(destination);
-                String saved=hosts.getString(ip,null);
-                if(saved==null)throw new IOException("Pair this phone at home first.");
-                byte[] pin=Base64.getDecoder().decode(saved.split("\n",2)[1]);
+                if(invited){
+                    String[] parts=LanSession.splitInternetInvitation(destination);
+                    current=new Attempt(null,null,name,parts[1],null,parts[0]);
+                    endpoint.getText().clear();
+                }else{
+                    LanSession.relayAddress(destination);
+                    String saved=hosts.getString(ip,null);
+                    if(saved==null)throw new IOException("Use an Internet invitation for an unsaved PC.");
+                    byte[] pin=Base64.getDecoder().decode(saved.split("\n",2)[1]);
+                    current=new Attempt(null,LanSession.privateIp(ip),name,null,pin,destination);
+                }
                 dialog.dismiss();
                 stopDiscovery();
-                current=new Attempt(null,LanSession.privateIp(ip),name,null,pin,destination);
                 current.session.tryDirectVideo=feedback.isChecked();
                 current.session.requestFec=fec.isChecked();
                 if(highRate.isChecked())current.displayHz=120;
@@ -276,7 +287,7 @@ public final class ViewerActivity extends Activity {
         Nearby net=network();
         discovery=net;
         if(net==null){
-            local.setText("");status.setText("Join the PC’s Wi-Fi for nearby pairing. For a saved PC, use Internet.");return;
+            local.setText("");status.setText("Nearby pairing needs Wi-Fi. You can use an Internet invitation from anywhere.");return;
         }
         local.setText("This phone   ·   "+net.local.getHostAddress());
         status.setText("Looking for PCs on this network…");
@@ -375,7 +386,8 @@ public final class ViewerActivity extends Activity {
             latest=session.log;
             session.preferHevc=ViewerActivity.this.options.getBoolean("hevc",false);
             session.enableControl=ViewerActivity.this.options.getBoolean("control",true);
-            session.log.event(relay!=null?"Internet · saved PC":invitation!=null?"One-time invitation":pin==null?"Nearby pairing":"Saved connection");
+            session.log.event(relay!=null?(invitation!=null?"Internet · one-time invitation":"Internet · saved PC"):
+                    invitation!=null?"One-time invitation":pin==null?"Nearby pairing":"Saved connection");
             LinearLayout body=screen();brand(body);style.space(body,36);
             body.addView(style.label(name,25,INK,true));style.space(body,5);
             body.addView(style.label(relay!=null?"Internet · Pinggy":host.getHostAddress(),15,DIM,false));
@@ -413,8 +425,8 @@ public final class ViewerActivity extends Activity {
                 if(pin!=null || invitation!=null)runOnUiThread(()->{
                     if(current==this && !retry)progress.setText("Connecting… Check the PC if it asks for approval.");
                 });
-                byte[] fingerprint=relay!=null?link.connectInternet(relay,pin,key)
-                        :link.connect(local,host,LanSession.PORT,invitation,pin,key,this::confirm);
+                byte[] fingerprint=relay==null?link.connect(local,host,LanSession.PORT,invitation,pin,key,this::confirm)
+                        :invitation!=null?link.connectInternetInvitation(relay,invitation):link.connectInternet(relay,pin,key);
                 CompletableFuture<DesktopView> view=new CompletableFuture<>();
                 runOnUiThread(()->{
                     if(current!=this)return;
@@ -464,6 +476,7 @@ public final class ViewerActivity extends Activity {
             if(e instanceof TimeoutException)return "Confirmation timed out. Start pairing again.";
             if(e instanceof SocketTimeoutException || e instanceof SocketException || e instanceof EOFException){
                 if(watching)return e instanceof SocketTimeoutException?"Video stopped arriving. Check your connection and reconnect.":"The PC disconnected.";
+                if(relay!=null && invitation!=null)return "The invitation may have expired or been used. Ask the PC for a new Internet invitation.";
                 if(relay!=null)return "The Internet connection closed. Check the address and whether the one-hour preview is still open.";
                 if(pin!=null)return session.savedConnectionFailure();
                 return "Could not connect. Start pairing or create a fresh invitation on the PC.";

@@ -116,7 +116,7 @@ internal sealed partial class ShareWindow
         var display = Field("Screen to share", captureDisplay, 350);
         var choices = Stack();
         FillCard(choices, display, quality, Disclosure("More settings", advanced), advanced, Rule(),
-            pairedViewerStatus, hostHint, Row(startNearby, waitForViewer, forgetViewer), startInternet);
+            pairedViewerStatus, hostHint, Row(startNearby, waitForViewer, forgetViewer), startInternet, inviteInternet);
         FillCard(hostManual, LabelOf("For one-time access, older versions or Linux, use a private invitation.", Muted),
             Field("Other PC’s IPv4 address", viewerIp, 265), Row(create, pairViewer));
         AddRows(hostSetup, choices, Disclosure("Use an invitation code", hostManual), hostManual);

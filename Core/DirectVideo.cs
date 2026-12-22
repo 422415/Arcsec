@@ -19,11 +19,15 @@ internal sealed class DirectVideo : IDisposable
     private readonly AesGcm cipher;
     private const int StripeSize = 12;
     public volatile bool ForwardErrorCorrection;
+    public volatile bool PathTiming;
+    private int sharedPause;
+    internal bool TakeSharedPause() => Interlocked.Exchange(ref sharedPause, 0) != 0;
     public volatile Action<uint>? RelayHint;
     public volatile Action<uint, bool>? RecoveryHint;
     public volatile Action<uint>? ReturnHint;
     internal const uint RefreshRequest = uint.MaxValue - 2, BufferedPicture = uint.MaxValue - 3;
     internal const uint ReturnRequest = uint.MaxValue - 4;
+    internal const uint HandoffRepair = uint.MaxValue - 5;
     private readonly byte[] parity = new byte[Payload], parityPacket = new byte[Packet];
     private readonly Picture?[] history = new Picture?[Window];
     private volatile uint last, lastIndependent;
@@ -40,6 +44,8 @@ internal sealed class DirectVideo : IDisposable
     // Frozen while on the relay. A later authenticated UDP picture must
     // belong to a new direct leg, even if TLS hasn't delivered its marker.
     private volatile uint suspendedAfter;
+    private Picture? handoffHead;
+    private long suspendedAt;
     internal uint SuspendedAfter => suspendedAfter;
 
     internal DirectVideo(UdpClient socket, ReadOnlySpan<byte> key)
@@ -201,7 +207,7 @@ internal sealed class DirectVideo : IDisposable
 
         internal PacketPacer(int packets, int fps, bool opening = false, int wireBytes = 0, double targetMbps = 0,
             bool independent = false, bool warmingUp = false, int credit = 0, bool drainingHevc = false,
-            bool returningHevc = false, bool steadyHevc = false, bool recoveredHevc = false)
+            bool returningHevc = false, bool steadyHevc = false, bool recoveredHevc = false, bool stallKey = false)
         {
             const long maxSpan = 80 * TimeSpan.TicksPerMillisecond;
             int intervals = Math.Max(1, packets - 1);
@@ -263,6 +269,12 @@ internal sealed class DirectVideo : IDisposable
                     // a third of its wire time without adding a two-frame wait.
                     if (recovered)
                         shaped = Math.Min(shaped, Math.Max(period, wireTime / 3));
+                    // A stall probe precedes fresh feedback. Limit acceleration
+                    // to 1.5x for small keys and retain two periods of spacing
+                    // whenever the normal write would take that long.
+                    if (stallKey && independent && fps >= 50 && targetMbps is >= 2 and <= 5 &&
+                        wireBytes <= 32 * 1024)
+                        shaped = Math.Min(shaped, Math.Max(2 * period, wireTime * 2 / 3));
                     spacing = Math.Max(spacing, Math.Min(maxSpan, shaped) / intervals);
                 }
                 // Spread early packets before feedback settles. Keep the
@@ -332,7 +344,7 @@ internal sealed class DirectVideo : IDisposable
     public async ValueTask<TimeSpan> SendAsync(ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> data, int fps, CancellationToken stop,
         Func<TimeSpan, CancellationToken, ValueTask>? waitForFrame = null, uint pending = 0,
         double targetMbps = 0, bool independent = false, bool hevc = false, VideoDelivery previous = default,
-        bool recentProgress = false, bool returning = false, bool afterStall = false)
+        bool recentProgress = false, bool returning = false, bool afterStall = false, bool stallKey = false)
     {
         uint id = checked(++last);
         if (independent) lastIndependent = id;
@@ -371,7 +383,7 @@ internal sealed class DirectVideo : IDisposable
             var pacer = new PacketPacer(parts + stripes, fps, opening: id == 1,
                 wireBytes: frame.WireBytes, targetMbps: targetMbps, independent: independent,
                 warmingUp: hevc && fps >= 50 && id <= fps, credit: credit,
-                drainingHevc: draining,
+                drainingHevc: draining, stallKey: stallKey,
                 returningHevc: hevc && returning && pending == 0, steadyHevc: timely && recentProgress,
                 recoveredHevc: hevc && afterStall && recentProgress &&
                     (pending == 0 || (targetMbps >= 2 && pending <= 2)));
@@ -459,9 +471,10 @@ internal sealed class DirectVideo : IDisposable
         (arrival == 0 || parts > StripeSize || (id <= 60 && parts >= 9) ||
             (pending >= 6 && parts <= 6) || id <= protectThrough || (id <= gapThrough && parts >= 4));
 
-    internal void Arrived(uint id, bool loss)
+    internal void Arrived(uint id, bool loss, bool shared = false)
     {
         if (id <= arrival || id > last || failed) return;
+        if (shared) Interlocked.Exchange(ref sharedPause, 1);
         if (loss) protectThrough = (uint)Math.Min(uint.MaxValue, (long)last + 120);
         arrival = id;
     }
@@ -521,6 +534,26 @@ internal sealed class DirectVideo : IDisposable
 
     public async ValueTask RepairAsync(uint id, uint index, CancellationToken stop)
     {
+        if (index == HandoffRepair)
+        {
+            // The phone has verified a reply on the recovering path. Race
+            // just the original encrypted head against TLS, once per detour.
+            // This spends no new sequence number or acknowledgment credit.
+            uint boundary = suspendedAfter;
+            var head = Volatile.Read(ref handoffHead);
+            if (boundary == 0 || head is null || head.Number != id || id <= arrival ||
+                Stopwatch.GetElapsedTime(suspendedAt).TotalSeconds >= 1 ||
+                Interlocked.CompareExchange(ref handoffHead, null, head) != head) return;
+            for (int i = 0; i < head.Repairs.Length; i++)
+            {
+                if (i == 4) await Task.Delay(1, stop);
+                if (suspendedAfter != boundary || id <= arrival) break;
+                if (head.Repairs[i] >= 2) continue;
+                head.Repairs[i]++;
+                await SendRepairAsync(head.Fragment(i), stop);
+            }
+            return;
+        }
         if (index == ReturnRequest)
         {
             if (id != 0 && id == SuspendedAfter) ReturnHint?.Invoke(id);
@@ -671,6 +704,11 @@ internal sealed class DirectVideo : IDisposable
     public async Task ResumeAsync(SslStream tls, uint next, uint cache, CancellationToken stop, bool restart = false)
     {
         failed = true;
+        // Keep at most six datagrams alive after clearing the replay window.
+        var head = history[next % Window];
+        handoffHead = head?.Number == next && next < last && (cache & 1) == 0 &&
+            !head.Buffered && head.Repairs.Length <= 6 ? head : null;
+        suspendedAt = Stopwatch.GetTimestamp();
         suspendedAfter = last;
         uint firstMissing = next;
         if (CopyPending) await ContinueCopyAsync(tls, stop);
@@ -705,8 +743,10 @@ internal sealed class DirectVideo : IDisposable
     {
         if ((!failed && last != 0) || sent < last) throw new InvalidOperationException("Invalid direct video boundary.");
         suspendedAfter = 0;
+        Volatile.Write(ref handoffHead, null);
         last = sent;
         TakeWireBytes();
+        TakeSharedPause();
         spareBytes = 0;
         gapThrough = 0;
         failed = false;

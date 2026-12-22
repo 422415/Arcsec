@@ -41,6 +41,7 @@ internal sealed partial class ShareWindow : Form
     private readonly Button pairViewer = ButtonOf("Pair by code");
     private readonly Button waitForViewer = ButtonOf("Start sharing", primary: true);
     private readonly Button startInternet = ButtonOf("Try Internet for 1 hour");
+    private readonly Button inviteInternet = ButtonOf("Invite over Internet");
     private readonly TextBox internetAddress = new() { ReadOnly = true, Width = 300, Visible = false };
     private readonly Button forgetViewer = ButtonOf("Forget PC");
     private readonly Button pairHost = ButtonOf("Pair by code");
@@ -147,6 +148,19 @@ internal sealed partial class ShareWindow : Form
                 MessageBoxDefaultButton.Button2) == DialogResult.OK)
                 await HostAsync(wait: true, internet: true);
         };
+        inviteInternet.Click += async (_, _) => {
+            if (captureDisplay.SelectedItem is not MonitorChoice) return;
+            if (MessageBox.Show(this,
+                $"Allow one Android viewer to see {SharedScreen} over the Internet?\n\n" +
+                "Anyone with the invitation can start viewing within 15 minutes without further approval. " +
+                "Send it privately. No device is saved and keyboard and mouse access stays off.\n\n" +
+                "Pinggy can see network addresses and traffic volume. Direct video uses Cloudflare STUN " +
+                "and shares connection addresses with the viewer. The session ends on disconnect, " +
+                "when you stop sharing, or one hour after opening the address.",
+                "One-time Internet invitation", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) == DialogResult.OK)
+                await HostAsync(internet: true);
+        };
         pairHost.Click += async (_, _) => await ViewAsync(remember: true);
         connectPaired.Click += async (_, _) => await ViewAsync(saved: true);
         forgetViewer.Click += (_, _) => ForgetDevice(PairedDevices.Viewer, "viewer", hostStatus);
@@ -197,7 +211,7 @@ internal sealed partial class ShareWindow : Form
             try
             {
                 Clipboard.SetText(invitationCode.Text);
-                copyStatus.Text = "Pairing code copied.";
+                copyStatus.Text = "Invitation copied.";
             }
             catch (System.Runtime.InteropServices.ExternalException) { copyStatus.Text = "Clipboard busy. Try copying again."; }
         };
@@ -237,7 +251,7 @@ internal sealed partial class ShareWindow : Form
         controlStatus.Text = "Control revoked. Screen sharing continues.";
     }
 
-    private const string ApplicationTitle = "Arcsec 0.51.0 preview";
+    private const string ApplicationTitle = "Arcsec 0.65.0 preview";
 
     private void RefreshCaptureDisplays()
     {
@@ -282,7 +296,9 @@ internal sealed partial class ShareWindow : Form
             hostStatus.Text = "Select an available display to share.";
             return;
         }
-        if (adapter.SelectedItem is not IPAddress local)
+        bool internetInvite = internet && !wait;
+        var local = internet ? IPAddress.Loopback : adapter.SelectedItem as IPAddress;
+        if (local is null)
         {
             hostStatus.Text = "No private IPv4 address is available. Join your LAN and refresh.";
             adapter.Focus();
@@ -308,7 +324,7 @@ internal sealed partial class ShareWindow : Form
             if (wait) paired = WatchViewer();
             if (remember && PairedDevices.Viewer.Read() is not null)
                 throw new InvalidOperationException("Forget your saved viewer before pairing a different PC.");
-            remote = nearby ? null : wait ? paired?.Address ?? throw new InvalidOperationException("Pair a viewer first.")
+            remote = nearby || internetInvite ? null : wait ? paired?.Address ?? throw new InvalidOperationException("Pair a viewer first.")
                 : LanAddress.Parse(viewerIp.Text);
         }
         catch (Exception error) when (error is FormatException or IOException or InvalidOperationException or UnauthorizedAccessException
@@ -335,7 +351,7 @@ internal sealed partial class ShareWindow : Form
         try
         {
             using var identity = remember || wait ? PairedDevices.OpenIdentity() : null;
-            using var initialInvitation = wait ? null : new Invitation(identity);
+            using var initialInvitation = wait ? null : internetInvite ? Invitation.CreateInternet() : new Invitation(identity);
             var invitation = initialInvitation;
             var device = identity is null ? null : new DeviceAccess(identity, paired?.Fingerprint,
                 remember ? fingerprint => {
@@ -356,7 +372,7 @@ internal sealed partial class ShareWindow : Form
                 var endpoint = await Task.Run(() => relay.StartAsync(listener, activity.Token), activity.Token);
                 activity.Token.ThrowIfCancellationRequested();
                 internetAddress.Text = endpoint.ToString();
-                internetAddress.Visible = true;
+                internetAddress.Visible = !internetInvite;
             }
 
             if (network is not null)
@@ -368,9 +384,11 @@ internal sealed partial class ShareWindow : Form
             }
             else if (invitation is not null)
             {
-                invitationCode.Text = invitation.Code;
+                invitationCode.Text = internetInvite ? $"{internetAddress.Text}#{invitation.Code}" : invitation.Code;
                 invitationPanel.Visible = copy.Enabled = true;
-                hostStatus.Text = $"Waiting for {remote} · Host address {local} · Invitation expires in 2 minutes";
+                hostStatus.Text = internetInvite
+                    ? "Copy and send this private invitation. On Android, choose Internet invitation.\nOne view only · Expires in 15 minutes"
+                    : $"Waiting for {remote} · Host address {local} · Invitation expires in 2 minutes";
             }
             using var captureDevice = new VideoDevice();
             do
@@ -388,7 +406,7 @@ internal sealed partial class ShareWindow : Form
 
                 var input = new WindowsInput(selectedDisplay.Name);
                 var grant = new InputGrant(input.Apply, input.Release, active => input.LocalCursor = active);
-                hostInput = grant;
+                hostInput = internetInvite ? null : grant;
                 try
                 {
                     await RunHostConnectionAsync(listener, remote, invitation, device, profile, adaptive, selectedDisplay.Name,
@@ -516,10 +534,11 @@ internal sealed partial class ShareWindow : Form
             using var pacing = profile.UseGpu ? FramePacingTimer.TryCreate() : null;
             long lastReport = 0;
             int framesSent = 0;
+            bool internetInvite = invitation is { IsInternet: true };
             await Session.ShareAsync(listener, remote, invitation,
                 (peer, decision) => RequestApprovalAsync(internet ? "via Internet" : peer.ToString(),
-                    grant, input, profile, wait, remember, decision, nearby is not null),
-                capture.Capture, token, status.Report, grant, profile.FramesPerSecond,
+                    grant, input, profile, wait, remember, decision, nearby is not null, internetInvite),
+                capture.Capture, token, status.Report, internetInvite ? null : grant, profile.FramesPerSecond,
                 capture.RequestJpeg, capture.FrameRate, measured => {
                     capture.Observe(measured);
                     var now = Stopwatch.GetTimestamp();
@@ -543,8 +562,21 @@ internal sealed partial class ShareWindow : Form
     }
 
     private async Task<bool> RequestApprovalAsync(string peer, InputGrant grant, WindowsInput input, VideoProfile profile, bool paired, bool remember,
-        CancellationToken token, bool numbersMatched)
+        CancellationToken token, bool numbersMatched, bool internetInvite)
     {
+        if (internetInvite)
+        {
+            // Creating this invitation already authorized a single view of the selected screen.
+            await InvokeAsync(() => {
+                token.ThrowIfCancellationRequested();
+                DesktopCapture.RequireInteractiveDesktop();
+                invitationCode.Clear();
+                invitationPanel.Visible = copy.Enabled = false;
+                ShowLiveShare(peer, false);
+                allowControl.Enabled = allowControl.Visible = false;
+            }, token);
+            return true;
+        }
         void StartApprovedView()
         {
             input.SelectDisplay();

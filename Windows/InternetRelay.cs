@@ -7,7 +7,7 @@ using Renci.SshNet.Common;
 
 namespace Arcsec;
 
-// A temporary transport for the paired-only TLS listener. There is never a
+// A temporary transport for the Internet TLS listener. There is never a
 // forward to the LAN listener, a configurable target or a user SSH identity.
 internal sealed class InternetRelay : IAsyncDisposable
 {

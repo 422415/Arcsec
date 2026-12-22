@@ -41,12 +41,17 @@ final class LanSession implements Closeable {
     private static final int RELAY_REPAIR=34, ACCEPT_RELAY_WINDOW=35, RELAY_REPAIR_FLAG=0x0080_0000;
     private static final int RELAY_CACHE=36, ACCEPT_RELAY_REFRESH=37;
     private static final int CACHED_PICTURE=-2, RELAY_REFRESH=-3;
+    private static final int ACCEPT_PATH_TIMING=38, PATH_TIMING=0x1000_0000, RELAY_PULSE=-4;
+    private static final int ACCEPT_DELIVERY_TIMING=39, DELIVERY_TIMING=0x0400_0000;
+    private static final int ACCEPT_WAIT_REASON=40;
+    private boolean samplePaths;
+    private FutureTask<ByteBuffer> idleRelay;
     private Diagnostics.Backup backup;
     private volatile long backupDelay;
     private long backupBackoff,nextBackupProbe;
     private final byte[][] copies=new byte[6][];
     private int copiesReady,copyId;
-    private boolean readingCopy;
+    private volatile boolean readingCopy;
     private volatile boolean replacingCopy;
     private IOException copyFailure;
     private volatile DirectVideo.Candidate retry;
@@ -99,7 +104,7 @@ final class LanSession implements Closeable {
         boolean avc,hevc;
         boolean udp;
         long permission;
-        final byte[] timing = new byte[12];
+        final byte[] timing = new byte[28];
         long arrived;
     }
 
@@ -136,6 +141,14 @@ final class LanSession implements Closeable {
         throw new IOException("Enter the temporary Internet address and port shown by Arcsec.");
     }
 
+    static String[] splitInternetInvitation(String text) throws IOException {
+        String[] parts=text.trim().split("#",-1);
+        if(parts.length!=2 || !parts[1].matches("[A-Za-z0-9_-]{64}"))
+            throw new IOException("Paste the full Internet invitation from the PC, including its address and code.");
+        relayAddress(parts[0]);
+        return parts;
+    }
+
     static boolean sameLan(Inet4Address local, int prefix, InetAddress pc) {
         if (prefix<1 || prefix>32 || !(pc instanceof Inet4Address) || !pc.isSiteLocalAddress()
                 || !local.isSiteLocalAddress() || pc.equals(local)) return false;
@@ -160,8 +173,13 @@ final class LanSession implements Closeable {
 
     byte[] connectInternet(String address,byte[] saved,X509KeyManager identity) throws Exception {
         if(saved==null || saved.length!=32 || identity==null)
-            throw new IOException("Pair this phone on the home network first.");
+            throw new IOException("Use an Internet invitation for a PC you haven't saved.");
         return open(null,relayAddress(address),null,saved,identity,null,true);
+    }
+
+    byte[] connectInternetInvitation(String address,String invitation) throws Exception {
+        if(invitation==null)throw new IOException("An Internet invitation is required.");
+        return open(null,relayAddress(address),invitation,null,null,null,true);
     }
 
     private byte[] open(Inet4Address local,InetSocketAddress target,String invitation,
@@ -193,7 +211,8 @@ final class LanSession implements Closeable {
         in=new DataInputStream(new BufferedInputStream(tls.getInputStream(),65536));
         out=tls.getOutputStream();
         if(once) {
-            byte[] hello=ByteBuffer.allocate(20).put(ascii("LNS3")).put(code,0,16).array();
+            String version=internet?(tryDirectVideo?"LNV3":"LNV1"):"LNS3";
+            byte[] hello=ByteBuffer.allocate(20).put(ascii(version)).put(code,0,16).array();
             try { out.write(hello); }
             finally { Arrays.fill(hello,(byte)0); Arrays.fill(code,(byte)0); }
         } else out.write(nearby?NEARBY:ascii(internet?(tryDirectVideo?"LNI3":tryDirectReceipts?"LNI2":"LNI1"):"LNS4"));
@@ -222,26 +241,40 @@ final class LanSession implements Closeable {
             tls.setSoTimeout(6500);
             DirectVideo path=DirectVideo.open(in,out,socket.getLocalAddress(),allowLocalVideo);
             media=path;
-            if(path==null)retryAt=System.nanoTime()+1_000_000_000L;
+            if(path==null)retryAt=System.nanoTime()+(preferHevc?0:1_000_000_000L);
             if(socket.isClosed() && path!=null)path.close();
             log.event(path==null?"Direct video unavailable, using relay":"Encrypted UDP video via "+path.route);
-        }else if(internet && tryDirectReceipts)openDirectReceipts();
+        }else if(internet && !once && tryDirectReceipts)openDirectReceipts();
         step("Streaming the desktop");
         tls.setSoTimeout(6500);
         paired=!once;
-        if(internet && tryDirectVideo && requestFec){
-            send(ACCEPT_XOR12,0);
-            log.event("Requested UDP forward error correction");
-        }
+        requestVideo(internet);
+        return peer;
+    }
+
+    void requestVideo(boolean internet) throws IOException {
         if(internet && tryDirectVideo){
+            if(requestFec){
+                send(ACCEPT_XOR12,0);
+                log.event("Requested UDP forward error correction");
+            }
             send(ACCEPT_RELAY_WINDOW,0);
             send(ACCEPT_RELAY_REFRESH,0);
             send(RELAY_REPAIR,0);
+            if(preferHevc){
+                samplePaths=true;
+                if(media!=null)media.probes=log;
+                send(ACCEPT_PATH_TIMING,0);
+                send(ACCEPT_DELIVERY_TIMING,0);
+                send(ACCEPT_WAIT_REASON,0);
+            }
         }
         send(preferHevc?HEVC420:AVC,0);
         send(TIMING,0);
         send(POINTER,0);
-        return peer;
+        // Gather candidates while the first relay picture is in flight.
+        // The picture reader still sends the offer in stream order.
+        if(samplePaths && media==null)retryDirect();
     }
 
     private void retryDirect() throws IOException {
@@ -285,7 +318,8 @@ final class LanSession implements Closeable {
             int route=in.readUnsignedByte();
             var result=attempt.finish(route,route!=0 && checking.join());
             if(result!=null){
-                result.pause(number+1);
+                if(samplePaths)result.probes=log;
+                result.startHandoff(number+1);
                 onRelay=true;
                 media=result;
                 if(socket.isClosed())result.close();
@@ -317,8 +351,12 @@ final class LanSession implements Closeable {
     boolean canHintCopy(){return !replacingCopy;}
 
     boolean requestCopy(int id,long readStart) throws IOException {
+        return requestCopy(id,readStart,-1,-1,readStart-1,false);
+    }
+
+    boolean requestCopy(int id,long readStart,long base,long backoff,long due,boolean trial) throws IOException {
         if(!canRequestCopy(id,System.nanoTime()))return false;
-        var trace=log.backup(id,readStart);
+        var trace=log.backup(id,readStart,base,backoff,due-readStart,trial);
         boolean startReader;
         synchronized(copies){
             if(copyFailure!=null)throw copyFailure;
@@ -337,13 +375,42 @@ final class LanSession implements Closeable {
         return true;
     }
 
+    // One owner of the ordered TLS stream. On direct video the idle reader
+    // hands the first non-probe prefix to the copy or handoff reader intact.
+    private ByteBuffer readPrefix(boolean copy) throws IOException {
+        var prefix=ByteBuffer.allocate(8);
+        for(;;){
+            if(copy)readCopyBytes(prefix.array());
+            else in.readFully(prefix.array());
+            if(!samplePaths || prefix.getInt(0)!=0 || prefix.getInt(4)!=RELAY_PULSE)return prefix;
+            byte[] stamp=new byte[4];
+            if(copy)readCopyBytes(stamp);
+            else in.readFully(stamp);
+            log.relayPulse(ByteBuffer.wrap(stamp).getInt(),System.nanoTime());
+        }
+    }
+
+    private ByteBuffer nextPrefix(boolean copy) throws IOException {
+        if(idleRelay==null)return readPrefix(copy);
+        var prefix=result(idleRelay);
+        idleRelay=null;
+        return prefix;
+    }
+
+    private void watchRelay(){
+        if(!samplePaths || draining!=null || readingCopy || idleRelay!=null)return;
+        idleRelay=new FutureTask<>(()->readPrefix(true));
+        new Thread(idleRelay,"Arcsec relay samples").start();
+    }
+
     private void readCopies(Diagnostics.Backup trace){
         try{
-            ByteBuffer header=ByteBuffer.allocate(8);
             for(;;){
                 int budget=65536;
+                ByteBuffer header=nextPrefix(true);
                 for(int i=0;;i++){
-                    readCopyBytes(header.array());
+                    // A pulse is legal between records, never within a tagged batch.
+                    if(i!=0)readCopyBytes(header.array());
                     int seq=header.getInt(0), length=header.getInt(4), size=Math.abs(length);
                     // A replacement can be the first reply if the older
                     // request went unanswered. Never switch inside a batch.
@@ -408,8 +475,8 @@ final class LanSession implements Closeable {
             }catch(SocketTimeoutException timeout){
                 // A read started on UDP can time out just as the handoff
                 // begins. The consumer owns the deadline for that picture.
-                if(socket.isClosed())throw timeout;
-                if(!reported && !onRelay)log.event("Relay repair delayed, continuing UDP video");
+                if(socket.isClosed() || (onRelay && !readingCopy))throw timeout;
+                if(!reported && readingCopy && !onRelay)log.event("Relay repair delayed, continuing UDP video");
                 reported=true;
             }
         }
@@ -424,7 +491,7 @@ final class LanSession implements Closeable {
     long backupBackoff(){return backupBackoff;}
 
     byte[] takeCopy(int next,boolean wait) throws IOException {
-        if(backup==null)return null;
+        if(backup==null || (!wait && draining!=null))return null;
         int index=next-copyId;
         synchronized(copies){
             // Wait only for the next reference, even during a route switch.
@@ -450,17 +517,19 @@ final class LanSession implements Closeable {
                 long pause=backupBackoff>=36_000_000L?20:backupBackoff>=24_000_000L?10:5;
                 nextBackupProbe=!useful && slowBackup()?System.nanoTime()+pause*1_000_000_000L:0;
                 backup=null;
+                if(!wait && !onRelay)watchRelay();
             }
             return data;
         }
     }
 
     private static int dataOffset(int header){
-        return 12+((header&0x4000_0000)!=0?4:0)+((header&TIMING_FLAG)!=0?12:0);
+        return 12+((header&0x4000_0000)!=0?4:0)+((header&TIMING_FLAG)!=0?12:0)+
+            ((header&PATH_TIMING)!=0?8:0)+((header&DELIVERY_TIMING)!=0?8:0);
     }
 
     private static int videoSize(int header){
-        return header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG|RELAY_REPAIR_FLAG);
+        return header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG|RELAY_REPAIR_FLAG|PATH_TIMING|DELIVERY_TIMING);
     }
 
     static boolean independent(byte[] record){
@@ -481,10 +550,11 @@ final class LanSession implements Closeable {
     }
 
     private Replay readRelayRecord(int id,boolean returning) throws IOException {
-        int header=in.readInt();
+        ByteBuffer prefix=nextPrefix(false);
+        int header=prefix.getInt(0);
         int target=id;
         if(header==0){
-            int marker=in.readInt();
+            int marker=prefix.getInt(4);
             if(returning || marker>0){
                 if(marker!=id)throw new IOException("Unexpected UDP recovery picture.");
                 return new Replay(id,null,false);
@@ -493,14 +563,15 @@ final class LanSession implements Closeable {
             if(marker!=RELAY_REFRESH)throw new IOException("Unexpected relay replay marker.");
             target=in.readInt();
             if(target<=id || target-id>DirectVideo.WINDOW)throw new IOException("Invalid relay restart number.");
-            header=in.readInt();
+            in.readFully(prefix.array());
+            header=prefix.getInt(0);
         }
         int size=videoSize(header);
         if(size<1 || size>MAX_FRAME)throw new IOException("Invalid relay replay size.");
         int length=dataOffset(header)+size;
         byte[] record=new byte[length];
-        ByteBuffer.wrap(record).putInt(header);
-        in.readFully(record,4,length-4);
+        System.arraycopy(prefix.array(),0,record,0,8);
+        in.readFully(record,8,length-8);
         if(target!=id && !independent(record))throw new IOException("Incomplete relay restart picture.");
         return new Replay(target,record,false);
     }
@@ -534,8 +605,9 @@ final class LanSession implements Closeable {
     // Keep one ordered TLS read in flight. A quiet relay must not stop the
     // video reader from checking a challenge or receiving a fresh UDP IDR.
     private void awaitRelay(DirectVideo path) throws IOException {
+        long waitingSince=System.nanoTime();
         while(!replay.isDone()){
-            long delay=path.nextProbeDelay();
+            long delay=path.nextProbeDelay(waitingSince);
             try{replay.get(delay,TimeUnit.NANOSECONDS);return;}
             catch(TimeoutException due){
                 if(path.routeReady()){requestDirect(path);return;}
@@ -580,7 +652,14 @@ final class LanSession implements Closeable {
                 replayCopy=backup;
                 boolean initial=replayNext!=0;
                 boolean returning=requestedUdp;
-                replay=new FutureTask<>(()->initial?readReplay(expected):readRelayRecord(expected,returning));
+                // A second outage may beat the previous TLS marker. Serialize
+                // the two TLS reads without blocking UDP challenges or video.
+                FutureTask<Void> prior=draining;
+                draining=null;
+                replay=new FutureTask<>(()->{
+                    if(prior!=null)result(prior);
+                    return initial?readReplay(expected):readRelayRecord(expected,returning);
+                });
                 ForkJoinPool.commonPool().execute(replay);
             }
             if(replayNext==0 && !requestedUdp)awaitRelay(path);
@@ -643,22 +722,19 @@ final class LanSession implements Closeable {
                 draining=null;
             }
             if(path!=null && !onRelay){
+                watchRelay();
                 try{record=path.read(number+1,this);}catch(IOException interrupted){if(socket.isClosed())throw interrupted;}
                 if(record!=null)picture.udp=!path.timing.fromRelay;
                 else{
                     onRelay=true;
                     replayNext=number+1;
-                    path.startProbes();
+                    path.startHandoff(replayNext);
                     int cache=path.cachedAfter(replayNext);
                     synchronized(this){
                         if(cache!=0)send(RELAY_CACHE,cache);
                         send(RESUME_RELAY,number+1);
                     }
                     log.event("UDP video interrupted, resuming on relay at picture "+(number+1));
-                    if(draining!=null){
-                        result(draining);
-                        draining=null;
-                    }
                 }
             }
             if(onRelay && path!=null){
@@ -679,7 +755,10 @@ final class LanSession implements Closeable {
             path.fastRepair=true;
             header&=~RELAY_REPAIR_FLAG;
         }
-        int size=header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG);
+        boolean extended=(header&PATH_TIMING)!=0,delivery=(header&DELIVERY_TIMING)!=0;
+        if((delivery && !extended) || (extended && (!samplePaths || (header&TIMING_FLAG)==0)))
+            throw new IOException("Unexpected path timing.");
+        int size=header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG|PATH_TIMING|DELIVERY_TIMING);
         if(size<1 || size>MAX_FRAME) throw new IOException("Unexpected Arcsec frame type or size.");
         picture.avc=header<0;
         picture.hevc=(header&HEVC_FLAG)!=0;
@@ -690,12 +769,15 @@ final class LanSession implements Closeable {
             picture.y=source.readUnsignedShort();
         } else picture.x=picture.y=-1;
         boolean timing=(header&TIMING_FLAG)!=0;
-        if(timing)source.readFully(picture.timing);
+        if(timing)source.readFully(picture.timing,0,delivery?28:extended?20:12);
+        boolean key=extended && picture.timing[8]<0;
+        if(extended)picture.timing[8]&=127;
         picture.fps=tryDirectVideo && timing ? picture.timing[8]&255 : 0;
         if(source!=in && source.available()!=size)throw new IOException("Invalid repaired or UDP picture size.");
         if (picture.data.length<size) picture.data=new byte[Math.max(size,64*1024)];
         source.readFully(picture.data,0,size);
         picture.arrived=System.nanoTime();
+        boolean orderedUdp=picture.udp && path.timing.frame==number+1;
         if(picture.udp)number=path.timing.frame-1;
         picture.id=++number;
         if(onRelay)path.replayed(number);
@@ -704,16 +786,20 @@ final class LanSession implements Closeable {
             if(trace!=null && number==trace.id)trace.udp=picture.arrived-trace.started;
         }
         if(picture.udp && !onRelay){
+            path.hevc=picture.hevc;
             if(timing)path.feedback(picture.fps,picture.timing[11]&255);
-            path.arrived(number);
+            path.arrived(number,extended && log.sharedPause(picture.arrived,path.timing));
         }
         else if(tryDirectVideo){
-            // Only after the host's switch marker or first replay record.
-            // Never let a UDP receipt overtake RESUME_RELAY. When the uplink
-            // works, this releases send slots without waiting on the TLS queue.
-            if(onRelay && replayNext==0 && path!=null)path.relayArrived(number);
+            // Keep the ordered TLS receipt. During replay the signed boundary
+            // also lets an in-order original free space via the UDP uplink.
+            if(onRelay && path!=null){
+                if(replayNext==0)path.relayArrived(number);
+                else if(orderedUdp)path.handoffArrived(number);
+            }
             send(ARRIVED,number);
         }
+        if(extended)log.pathTiming(picture.arrived,number,picture.udp,onRelay || path==null,picture.timing,key?size:0,delivery);
         log.received(picture.arrived,timing?picture.timing:null,path,picture.udp);
         if(tryDirectVideo && path==null)retryDirect();
         // A normal relay record follows all cached references. Any new

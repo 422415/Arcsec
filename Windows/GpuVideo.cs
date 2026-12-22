@@ -41,6 +41,8 @@ internal static class NativeVideo
     internal static extern int LanOpenVideoEncoder(string? display, int fps, int bitrate, int windowsCapture, int codec,
         int maxWidth, int maxHeight, ref nint device, out nint encoder, out int stage);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int LanResizeInternetHevc(nint encoder, int fps, int bitrate, int reduced);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern uint LanFrameTiming(nint encoder);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int LanCreateHevc444Decoder(out nint decoder);
@@ -374,14 +376,17 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
         // Never fall back across the Windows desktop boundary.
         DesktopCapture.RequireInteractiveDesktop();
         bool wantHevc = WantsHevc;
-        bool wantMain420 = !wantHevc && viewerMain420 && !main420Failed && adaptation?.PreferAvc != true;
+        // Delivery pressure changes the rate and size. Keep the negotiated
+        // codec across route changes unless the encoder itself fails.
+        bool wantMain420 = !wantHevc && viewerMain420 && !main420Failed;
         // Reopen on a clean reference boundary with new parameter sets.
         // Only the encoded image changes size. The desktop stays native.
         bool reduce = internet && !wantHevc && adaptation?.ReducedResolution == true;
         bool resizing = reduce != reducedResolution;
+        bool resizeInPlace = resizing && encoder != 0 && useMain420 && wantMain420;
         if (wantHevc != useHevc || useMain420 != wantMain420 || resizing)
         {
-            DisposeEncoder();
+            if (!resizeInPlace) DisposeEncoder();
             useHevc = wantHevc;
             useMain420 = wantMain420;
             reducedResolution = reduce;
@@ -397,7 +402,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
             NativeVideo.Check(stagedResult, "Internet capture");
             preferWindowsCapture ??= profile.MixedText || profile.Scroll || NativeVideo.IsIndirectDisplay(DisplayName);
             bool useWindowsCapture = preferWindowsCapture.Value != triedOtherCapture;
-            if (encoder == 0)
+            if (encoder == 0 || resizeInPlace)
             {
                 bool large = useHevc && viewerLargeHevc && profile.Width > Session.MaximumWidth;
                 int bitrate = profile.EncoderBitrate(large, encoderRate);
@@ -408,18 +413,24 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
                     bitrate = (int)(Math.Min(VideoAdaptation.MaximumBitrateMbps, requested) * 1_000_000);
                 }
                 double targetMbps = bitrate / 1_000_000.0;
-                activeDevice = devices?.Take() ?? 0;
-                var result = NativeVideo.LanOpenVideoEncoder(DisplayName, encoderRate, bitrate, useWindowsCapture ? 1 : 0,
-                    (useHevc ? 1 : useMain420 ? 2 : 0) | (internet ? 4 : 0),
-                    large ? profile.Width : reducedResolution ? 1280 : Session.MaximumWidth,
-                    large ? profile.Height : reducedResolution ? 720 : Session.MaximumHeight,
-                    ref activeDevice, out encoder, out stage);
-                NativeVideo.Check(result, NativeVideo.EncoderStage(stage));
+                if (resizeInPlace)
+                    NativeVideo.Check(NativeVideo.LanResizeInternetHevc(encoder, encoderRate, bitrate,
+                        reducedResolution ? 1 : 0), "HEVC resize");
+                else
+                {
+                    activeDevice = devices?.Take() ?? 0;
+                    var result = NativeVideo.LanOpenVideoEncoder(DisplayName, encoderRate, bitrate, useWindowsCapture ? 1 : 0,
+                        (useHevc ? 1 : useMain420 ? 2 : 0) | (internet ? 4 : 0),
+                        large ? profile.Width : reducedResolution ? 1280 : Session.MaximumWidth,
+                        large ? profile.Height : reducedResolution ? 720 : Session.MaximumHeight,
+                        ref activeDevice, out encoder, out stage);
+                    NativeVideo.Check(result, NativeVideo.EncoderStage(stage));
+                }
                 // The live HEVC encoder accepts its bitrate only at creation.
                 // Give each Media Foundation encoder its own chance to adapt.
                 appliedBitrate = bitrate / 1_000_000.0;
                 adaptation?.EncoderStarted(targetMbps, canAdjustBitrate: !useHevc);
-                compressed = new byte[Session.MaximumFrame];
+                compressed ??= new byte[Session.MaximumFrame];
             }
 
             if (sentGpuFrame) ApplyBitrate();

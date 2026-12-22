@@ -97,7 +97,43 @@ internal static class PairedDeviceTests
                 if (version != "LNS4") await ObserveEnd(server);
             }
         }
-        Console.WriteLine("PASS Internet listener requires an existing pairing and an explicit Internet request");
+        Console.WriteLine("PASS saved Internet access requires an existing pairing and an explicit Internet request");
+
+        foreach (string version in new[] { "LNV1", "LNV3" })
+        {
+            using var relay = new TcpListener(IPAddress.Loopback, 0);
+            relay.Start();
+            using var invite = Invitation.CreateInternet();
+            using var code = Pairing.Parse(invite.Code);
+            int approvals = 0;
+            Task Serve(InputGrant? grant = null) => Session.ShareAsync(relay, null, invite, (_, _) => {
+                approvals++;
+                return Task.FromResult(false);
+            }, () => throw new Exception("Unexpected capture"), timeout.Token, grant: grant, internet: true);
+            try { await Serve(new InputGrant(_ => { }, () => { })); throw new Exception("Allowed Internet invitation control."); }
+            catch (InvalidOperationException e) when (e.Message.Contains("view-only")) { }
+            var server = Serve();
+            foreach (var (header, correct) in new[] { ("LNS3", true), (version, false), (version, true) })
+            {
+                using var tcp = new TcpClient();
+                await tcp.ConnectAsync((IPEndPoint)relay.LocalEndpoint, timeout.Token);
+                using var tls = new SslStream(tcp.GetStream(), false, (_, cert, _, _) =>
+                    cert?.GetCertHash(HashAlgorithmName.SHA256).SequenceEqual(code.Fingerprint) == true);
+                await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions {
+                    TargetHost = "localhost", EnabledSslProtocols = SslProtocols.Tls13
+                }, timeout.Token);
+                var hello = System.Text.Encoding.ASCII.GetBytes(header).Concat(code.Token).ToArray();
+                if (!correct) hello[4] ^= 1;
+                await tls.WriteAsync(hello, timeout.Token);
+                var answer = new byte[1];
+                int n = await tls.ReadAsync(answer, timeout.Token);
+                Ensure(header == version && correct ? n == 1 && answer[0] == 0 && approvals == 1 : n == 0 && approvals == 0,
+                    "Only an Internet hello with the invitation token may request viewing.");
+            }
+            await ObserveEnd(server);
+            Ensure(!invite.TryConsume(code.Token) && !invite.TryConsume(new byte[16]), "Invitation replayed after use.");
+        }
+        Console.WriteLine("PASS view-only Internet invitations verify a one-use token for relay and direct video");
 
         Ensure(!NearbyPairing.SameNetwork(IPAddress.Parse("192.168.1.20"), IPAddress.Parse("192.168.2.20"), 24),
             "Nearby pairing crossed a subnet.");

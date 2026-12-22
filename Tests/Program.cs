@@ -11,7 +11,7 @@ using System.Threading.Channels;
 using Arcsec;
 
 {
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
     using var sender = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
     using var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
     sender.Connect((IPEndPoint)peer.Client.LocalEndPoint!);
@@ -213,11 +213,44 @@ using Arcsec;
     slot = window.WaitForRoomAsync(tx, 60, 3, null, timeout.Token).AsTask();
     Check(elapsed.ElapsedMilliseconds >= 100 && !slot.IsCompleted &&
         window.Snapshot(FrameCodec.H264, TimeSpan.Zero).ReceiptNumber == 10, "pace and bound probes without advancing ACKs");
+    Check(window.AckWaitTime == TimeSpan.Zero, "selective progress and probe timeouts are not advancing ACKs");
+    await Task.Delay(25, timeout.Token);
     window.Received(13, true);
-    Check(!await slot, "resume normal sending on cumulative feedback");
+    Check(!await slot && window.RoomTime.TotalMilliseconds >= 80 && window.AckWaitTime.TotalMilliseconds >= 15 &&
+        window.AckWaitTime + window.WakeTime <= window.RoomTime, "measure time blocked until cumulative feedback");
+    Console.WriteLine($"ACK stall: room {window.RoomTime.TotalMilliseconds:F1} ms, ACK {window.AckWaitTime.TotalMilliseconds:F1} ms, wake {window.WakeTime.TotalMilliseconds:F1} ms");
     Console.WriteLine("PASS two spaced probes after delayed cumulative feedback");
 
     using var direct = new DirectVideo(new UdpClient(), RandomNumberGenerator.GetBytes(32));
+    using (var pulses = new MemoryStream())
+    using (var end = new CancellationTokenSource())
+    {
+        var paired = new Session.VideoReceipts(true, direct);
+        var sampling = paired.ProbeRelayAsync(pulses, end.Token);
+        await paired.RelayWriter.WaitAsync(timeout.Token);
+        paired.EnablePathTiming();
+        Check(direct.PathTiming, "enable path feedback on the initial UDP route");
+        await Task.Delay(80, timeout.Token);
+        Check(pulses.Length == 0 && paired.WaitForRoomAsync(tx, 60, 3, null, timeout.Token).IsCompletedSuccessfully,
+            "skip probes when TLS is busy without pausing direct video");
+        paired.RequestRepair(0);
+        paired.RequestRepair(1);
+        var copy = paired.WaitForRoomAsync(tx, 60, 3, null, timeout.Token).AsTask();
+        await Task.Delay(30, timeout.Token);
+        paired.RelayWriter.Release();
+        Check(!await copy && paired.WriterWaitTime.TotalMilliseconds >= 20 &&
+            paired.RepairQueueTime >= paired.WriterWaitTime && paired.RoomTime == TimeSpan.Zero,
+            "separate backup queue and writer contention from ACK waits");
+        var empty = new byte[8];
+        await rx.ReadExactlyAsync(empty, timeout.Token);
+        Check(BinaryPrimitives.ReadInt64BigEndian(empty) == 1L << 32, "expected one empty repair record");
+        Console.WriteLine($"Backup: queue {paired.RepairQueueTime.TotalMilliseconds:F1} ms, gate {paired.WriterWaitTime.TotalMilliseconds:F1} ms, copy {paired.CopyTime.TotalMilliseconds:F1} ms");
+        await Task.Delay(150, timeout.Token);
+        await end.CancelAsync();
+        try { await sampling; } catch (OperationCanceledException) when (end.IsCancellationRequested) { }
+        Check(pulses.Length >= 12 && pulses.Length % 12 == 0 &&
+            BinaryPrimitives.ReadInt64BigEndian(pulses.ToArray()) == 0xffff_fffcL, "framed relay probes");
+    }
     var opening = new Session.VideoReceipts(true, direct) {
         RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => { }
     };
@@ -335,10 +368,108 @@ using Arcsec;
     Check(!slot.IsCompleted, "a long feedback outage cannot extend the send window");
     pause.Received(77, true);
     Check(!await slot, "resume after six of the eight outstanding pictures drain");
-    pause.RefreshIfBlocked(previousReceipt: 71, longMotionStall: true);
-    pause.RefreshIfBlocked(previousReceipt: 71, longMotionStall: true);
+    pause.RefreshIfBlocked(previousReceipt: 71, drainWaitMs: 120);
+    Check(pauseRefreshes == 0, "keep predicting after an ordinary ACK batch");
+    pause.RefreshIfBlocked(previousReceipt: 71, drainWaitMs: 191);
+    pause.RefreshIfBlocked(previousReceipt: 71, drainWaitMs: 191);
     Check(pauseRefreshes == 1, "bound the motion jump after a long wait with a single HEVC refresh");
+    // A partial ACK during a 6 Mb/s stall leaves the next picture
+    // past the normal age limit, but the group fits the byte budget.
+    pause.Received(79, true);
+    for (int i = 0; i < 9; ++i)
+    {
+        pause.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency * (245 - i * 10) / 1000, FrameCodec.Hevc420);
+        pause.RecordSize(9000);
+    }
+    slot = pause.WaitForRoomAsync(tx, 60, 6, null, timeout.Token).AsTask();
+    Check(!slot.IsCompleted, "a stale group needs new feedback");
+    pause.Received(80, true);
+    Check(!await slot.WaitAsync(TimeSpan.FromMilliseconds(500)), "resume after a partial high-rate ACK");
+    pause.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+    pause.RecordSize(9000);
+    pause.Received(80, true);
+    slot = pause.WaitForRoomAsync(tx, 60, 6, null, timeout.Token).AsTask();
+    Check(!slot.IsCompleted, "a repeated ACK cannot reopen a stale group");
+    pause.Received(89, true);
+    Check(!await slot, "the remaining motion group drained");
     Console.WriteLine("PASS paced HEVC probes and predictive recovery after batched acknowledgments");
+
+    // Picture 29130 stalled at 4.5 Mb/s with ten unacknowledged pictures.
+    int stallRefreshes = 0;
+    Session.VideoReceipts StalledWindow(int feedbackMs = 40, int ageMs = 333)
+    {
+        var window = new Session.VideoReceipts(true, direct) {
+            RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => stallRefreshes++
+        };
+        for (uint id = 1; id <= 70; id++)
+        {
+            window.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency * (id <= 60 ? feedbackMs : ageMs) / 1000, FrameCodec.Hevc420);
+            window.RecordSize(6000);
+            if (id <= 60) window.Received(id, true);
+        }
+        return window;
+    }
+    var stalledMotion = StalledWindow();
+    elapsed.Restart();
+    slot = stalledMotion.WaitForRoomAsync(tx, 60, 4.5, null, timeout.Token).AsTask();
+    Check(!await slot.WaitAsync(TimeSpan.FromMilliseconds(700)) && elapsed.ElapsedMilliseconds is >= 100 and < 195 &&
+        stalledMotion.LastRoomExit == Session.VideoReceipts.RoomExit.StallProbe && stallRefreshes == 1 &&
+        stalledMotion.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60,
+        "a clear 40 ms route gets an earlier HEVC probe without acknowledging a missing group");
+    stalledMotion.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420, stallKey: true);
+    stalledMotion.RecordSize(24_097);
+    stalledMotion.Received(60, true);
+    slot = stalledMotion.WaitForRoomAsync(tx, 60, 4.5, null, timeout.Token).AsTask();
+    await Task.Delay(230);
+    Check(!slot.IsCompleted && stallRefreshes == 1, "a repeated receipt cannot renew the recovery probe");
+    stalledMotion.Received(62, true);
+    Check(!await slot.WaitAsync(TimeSpan.FromMilliseconds(150)) &&
+        stalledMotion.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 62,
+        "partial feedback releases a successor without retiring the missing references");
+    stalledMotion.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+    stalledMotion.RecordSize(6000);
+    stalledMotion.Received(62, true);
+    slot = stalledMotion.WaitForRoomAsync(tx, 60, 4.5, null, timeout.Token).AsTask();
+    Check(!slot.IsCompleted, "the same ACK cannot release a second successor");
+    stalledMotion.Received(72, true);
+    Check(!await slot && stalledMotion.LastRoomExit == Session.VideoReceipts.RoomExit.Ack,
+        "real cumulative feedback drains the recovery probe");
+    var resumedWindow = StalledWindow();
+    slot = resumedWindow.WaitForRoomAsync(tx, 60, 4.5, null, timeout.Token).AsTask();
+    resumedWindow.Received(60, true);
+    Check(!slot.IsCompleted, "duplicate feedback cannot accelerate a stall probe");
+    resumedWindow.Received(61, true);
+    Check(!await slot.WaitAsync(TimeSpan.FromMilliseconds(150)) &&
+        resumedWindow.LastRoomExit == Session.VideoReceipts.RoomExit.StallProbe && stallRefreshes == 2 &&
+        resumedWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 61,
+        "an advancing ACK on a still-stale group releases one independent probe immediately");
+    var partialWindow = StalledWindow(ageMs: 225);
+    slot = partialWindow.WaitForRoomAsync(tx, 60, 4.5, null, timeout.Token).AsTask();
+    partialWindow.Received(62, true);
+    Check(!await slot && partialWindow.LastRoomExit == Session.VideoReceipts.RoomExit.Ack && stallRefreshes == 2,
+        "a partial ACK at 4.5 Mb/s releases one budgeted successor without another probe");
+    var slowWindow = StalledWindow(feedbackMs: 110);
+    elapsed.Restart();
+    Check(!await slowWindow.WaitForRoomAsync(tx, 60, 4.5, null, timeout.Token) && elapsed.ElapsedMilliseconds >= 180 &&
+        stallRefreshes == 3, "a slow route retains the full HEVC recovery allowance");
+    // #16850 waited 1156 ms with eleven pending pictures. A lost ACK
+    // after the one recovery IDR must not leave the sender waiting for TLS.
+    slowWindow.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420, stallKey: true);
+    slowWindow.RecordSize(24_097);
+    elapsed.Restart();
+    Check(!await slowWindow.WaitForRoomAsync(tx, 60, 4, null, timeout.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(600)) &&
+        elapsed.ElapsedMilliseconds >= 250 && slowWindow.LastRoomExit == Session.VideoReceipts.RoomExit.Probe &&
+        slowWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60 && stallRefreshes == 3,
+        "a single spaced successor can elicit feedback without a new IDR or an implied ACK");
+    slowWindow.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+    slowWindow.RecordSize(6000);
+    slowWindow.Received(60, true);
+    slot = slowWindow.WaitForRoomAsync(tx, 60, 4, null, timeout.Token).AsTask();
+    await Task.Delay(320);
+    Check(!slot.IsCompleted, "a duplicate ACK cannot renew the spaced successor");
+    slowWindow.Received(72, true);
+    Check(!await slot, "the recovery window still drains on real feedback");
+    Console.WriteLine("PASS adaptive HEVC recovery and send-window wake reasons at 4.5 Mb/s");
 
     var group = new Session.VideoReceipts(true, direct) {
         RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => { }
@@ -411,10 +542,31 @@ using Arcsec;
     group.Received(29, true);
     Check(!await slot, "cumulative feedback clears the low-rate probe");
 
+    for (int i = 7; i > 0; --i)
+    {
+        group.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency * i / 45, FrameCodec.Hevc420);
+        group.RecordSize(2500);
+    }
+    elapsed.Restart();
+    Check(!await group.WaitForRoomAsync(tx, 45, 1, null, timeout.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(500))
+        && elapsed.ElapsedMilliseconds >= 15, "allow one spaced HEVC successor at reduced cadence");
+    group.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+    group.RecordSize(2500);
+    slot = group.WaitForRoomAsync(tx, 45, 1, null, timeout.Token).AsTask();
+    await Task.Delay(65);
+    Check(!slot.IsCompleted, "reduced cadence cannot probe twice without feedback");
+    group.Received(37, true);
+    Check(!await slot, "feedback releases the reduced cadence window");
+
+    using var retry = new DirectRetry();
     var detour = new Session.VideoReceipts(true, null) {
-        RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => { }
+        Retry = retry, RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => { }
     };
-    detour.Attach(direct);
+    detour.EnablePathTiming();
+    Check(detour.PathTiming.Task.IsCompletedSuccessfully, "report timing before a UDP retry succeeds");
+    using var freshRoute = new DirectVideo(new UdpClient(), RandomNumberGenerator.GetBytes(32));
+    detour.Attach(freshRoute);
+    Check(freshRoute.PathTiming, "apply negotiated feedback to a route attached after relay startup");
     for (uint i = 1; i <= 2; ++i)
     {
         detour.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency / 20, FrameCodec.Hevc420);
@@ -456,6 +608,14 @@ using Arcsec;
     var readReplay = rx.ReadExactlyAsync(new byte[1500 + 168467 + 48], timeout.Token);
     await replayWindow.SwitchRouteAsync(tx, timeout.Token, restart: false);
     await readReplay;
+    burst.TakeWireBytes();
+    await burst.RepairAsync(2, DirectVideo.HandoffRepair, timeout.Token);
+    Check(burst.TakeWireBytes() == 0, "ignore a handoff repair for a later picture");
+    await burst.RepairAsync(1, DirectVideo.HandoffRepair, timeout.Token);
+    await burst.RepairAsync(1, DirectVideo.HandoffRepair, timeout.Token);
+    Check(burst.TakeWireBytes() == 1500 + 24 + 2 * 28 && burst.SuspendedAfter == 2 &&
+          replayWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 0,
+        "one small UDP handoff repair without advancing the sequence or receipts");
     slot = replayWindow.WaitForRoomAsync(tx, 60, 6, null, timeout.Token).AsTask();
     Check(!slot.IsCompleted, "an unacknowledged replay stays bounded");
     replayWindow.Received(1, true);
@@ -548,6 +708,40 @@ using Arcsec;
     restart.Received(13, true);
     Check(!await restart.WaitForRoomAsync(tx, 60, 1, null, timeout.Token), "late feedback leaves the sender on UDP");
     Console.WriteLine("PASS bounded HEVC probes on a delayed mobile route");
+
+    // #35164 and #35573 waited behind five or six relay pictures. No
+    // receipt for the new relay leg had reached Windows before UDP won.
+    foreach (var (pending, rate) in new[] { (5, 3.0), (6, 1.75) })
+    {
+        using var path = new DirectVideo(source, RandomNumberGenerator.GetBytes(32));
+        var gap = new Session.VideoReceipts(true, path) {
+            RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => { }
+        };
+        for (uint id = 1; id <= 64; ++id)
+            gap.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+        gap.Received(60, true);
+        path.ResumeDirect(64);
+        gap.RequestRelay(61, 0);
+        await gap.SwitchRouteAsync(tx, timeout.Token, restart: true);
+        for (int i = 0; i < pending; ++i)
+        {
+            gap.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency, FrameCodec.Hevc420);
+            gap.RecordSize(i == 0 ? 16_000 : 2400);
+        }
+        elapsed.Restart();
+        Check(!await gap.WaitForRoomAsync(tx, 60, rate, null, timeout.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(600))
+              && elapsed.ElapsedMilliseconds >= 250 && gap.LastRoomExit == Session.VideoReceipts.RoomExit.Probe &&
+              gap.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60, "one spaced pre-ACK relay successor");
+        gap.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+        gap.RecordSize(1200);
+        gap.Received(64, true);
+        slot = gap.WaitForRoomAsync(tx, 60, rate, null, timeout.Token).AsTask();
+        if (pending == 5) await Task.Delay(320, timeout.Token);
+        Check(!slot.IsCompleted, "old UDP receipts cannot renew relay credit");
+        gap.Received((uint)(65 + pending), true);
+        Check(!await slot && gap.LastRoomExit == Session.VideoReceipts.RoomExit.Ack, "a real receipt reopens the relay");
+    }
+    Console.WriteLine("PASS bounded HEVC recovery before the first relay receipt");
 
     // #2757 and #2825 followed a run of small packets at 1 Mb/s. Only
     // the second case is close to the wire budget, including parity.
@@ -742,6 +936,35 @@ Check(Session.DeliveryBudgetFull(false, 150, 3, 110, 40_000) &&
     Session.DeliveryBudgetFull(false, 150, 3, 200, 5_000), "bound relay backlog even on slow routes");
 var hevcTrial = new VideoAdaptation(VideoProfile.Choices[4], internet: true);
 var hevcMotion = scroll with { Codec = FrameCodec.Hevc420 };
+// Same 60 Hz motion and isolated stall. Only paired evidence may
+// distinguish an old, draining burst from growing delay on one path.
+foreach (bool shared in new[] { false, true })
+{
+    var sample = new VideoAdaptation(VideoProfile.Choices[4], internet: true);
+    sample.EncoderStarted(2.5, true);
+    for (uint i = 1; i <= 3; ++i)
+        sample.Observe(hevcMotion with {
+            ReceiptNumber = 200 + i, PendingFrames = 6, SharedPause = shared && i == 1,
+            LatestReceiptTime = TimeSpan.FromMilliseconds(200 - i * 35)
+        });
+    Check(sample.BitrateMbps == (shared ? 2.5 : 2.25), "only discount a measured dual-path pause");
+    Console.WriteLine($"PASS descending ACK burst, paired silence={shared}, target={sample.BitrateMbps} Mbps");
+    for (uint i = 4; i <= 12; ++i)
+        sample.Observe(hevcMotion with { ReceiptNumber = 200 + i, PendingFrames = 6,
+            LatestReceiptTime = TimeSpan.FromMilliseconds(110) });
+    Check(sample.BitrateMbps <= 2.25 && sample.FramesPerSecond == 60, "continuing pressure still trims quality");
+}
+var latePulse = new VideoAdaptation(VideoProfile.Choices[4], internet: true);
+latePulse.EncoderStarted(8, true);
+latePulse.Observe(hevcMotion with { ReceiptNumber = 201, PendingFrames = 7, WaitedForRoom = true,
+    SendInterval = TimeSpan.FromMilliseconds(165), LatestReceiptTime = TimeSpan.FromMilliseconds(175) });
+latePulse.Observe(hevcMotion with { ReceiptNumber = 202, PendingFrames = 6, SharedPause = true,
+    LatestReceiptTime = TimeSpan.FromMilliseconds(135) });
+Check(latePulse.BitrateMbps == 8, "late confirmation of a shared outage protects a draining queue");
+for (uint i = 203; i <= 204; ++i)
+    latePulse.Observe(hevcMotion with { ReceiptNumber = i, PendingFrames = 7,
+        LatestReceiptTime = TimeSpan.FromMilliseconds(155) });
+Check(latePulse.BitrateMbps < 8, "renewed delay ends shared outage protection");
 var rising = new VideoAdaptation(VideoProfile.Choices[4], internet: true);
 rising.EncoderStarted(1.75, true);
 for (uint i = 1; i <= 48; ++i)
@@ -805,17 +1028,19 @@ hevcSize.EncoderStarted(2, true);
 for (uint i = 1; i <= 48; ++i) hevcSize.Observe(hevcMotion with { ReceiptNumber = i, WaitedForRoom = i % 3 == 0 });
 Check(!hevcSize.ReducedResolution && hevcSize.BitrateMbps == 1.5, "try cheaper full-size HEVC first");
 for (uint i = 49; i <= 72; ++i) hevcSize.Observe(hevcMotion with { ReceiptNumber = i, WaitedForRoom = i % 3 == 0 });
-Check(hevcSize.ReducedResolution && hevcSize.BitrateMbps == 1.25, "resize on sustained HEVC pressure");
-for (uint i = 73; i <= 216; ++i) hevcSize.Observe(hevcMotion with { ReceiptNumber = i });
+Check(!hevcSize.ReducedResolution && hevcSize.BitrateMbps == 1.25, "test full-size HEVC below the outage floor");
+for (uint i = 73; i <= 96; ++i) hevcSize.Observe(hevcMotion with { ReceiptNumber = i, WaitedForRoom = i % 3 == 0 });
+Check(hevcSize.ReducedResolution && hevcSize.BitrateMbps == 1, "resize on sustained HEVC pressure");
+for (uint i = 97; i <= 288; ++i) hevcSize.Observe(hevcMotion with { ReceiptNumber = i });
 Check(hevcSize.ReducedResolution && hevcSize.BitrateMbps == 2, "verify delivery at 2 Mb/s before restoring the full size");
-for (uint i = 217; i <= 264; ++i) hevcSize.Observe(hevcMotion with { ReceiptNumber = i });
+for (uint i = 289; i <= 336; ++i) hevcSize.Observe(hevcMotion with { ReceiptNumber = i });
 Check(!hevcSize.ReducedResolution && hevcSize.BitrateMbps == 2, "restore full HEVC size without a simultaneous bitrate increase");
 Console.WriteLine("PASS early HEVC rate cuts and full-size recovery");
 Check(hevcTrial.BitrateMbps == 3, "start below the normal Internet target");
 for (uint i = 1; i <= 60; ++i) hevcTrial.Observe(hevcMotion with { ReceiptNumber = i });
 Check(hevcTrial.BitrateMbps == 3.5, "use a half step while HEVC is starting");
 for (uint i = 61; i <= 120; ++i) hevcTrial.Observe(hevcMotion with { ReceiptNumber = i });
-Check(hevcTrial.BitrateMbps == 4 && !hevcTrial.PreferAvc, "clear HEVC motion earns a gradual increase");
+Check(hevcTrial.BitrateMbps == 4, "clear HEVC motion earns a gradual increase");
 {
     static double SpanMs(DirectVideo.PacketPacer pacer, int packets)
     {
@@ -826,6 +1051,11 @@ Check(hevcTrial.BitrateMbps == 4 && !hevcTrial.PreferAvc, "clear HEVC motion ear
     double openingMs = SpanMs(new(35, 60, opening: true, wireBytes: 41_800, targetMbps: 3,
         independent: true, warmingUp: true), 35);
     Check(openingMs is > 33 and < 34, "spread the first HEVC picture across two periods");
+    Check(SpanMs(new(23, 60, wireBytes: 27_000, targetMbps: 3.25, independent: true, stallKey: true), 23)
+            is > 44 and < 45 &&
+        SpanMs(new(23, 60, wireBytes: 27_000, targetMbps: 3.25, independent: true), 23) > 66 &&
+        SpanMs(new(30, 60, wireBytes: 35_000, targetMbps: 3.25, independent: true, stallKey: true), 30) > 79,
+        "shorten only a small stall key, preserving ordinary and oversized packet trains");
     Check(SpanMs(new(18, 60, wireBytes: 21_200, targetMbps: 6, steadyHevc: true), 18) is > 11 and < 12 &&
         SpanMs(new(18, 60, wireBytes: 21_200, targetMbps: 6), 18) > 17 &&
         SpanMs(new(25, 60, wireBytes: 29_822, targetMbps: 5, steadyHevc: true), 25) is > 19 and < 20,
@@ -879,21 +1109,17 @@ Check(hevcTrial.BitrateMbps == 4 && !hevcTrial.PreferAvc, "clear HEVC motion ear
     Console.WriteLine($"PASS planned HEVC refresh pair at 5 Mb/s {ordinary:F1} ms to {accelerated:F1} ms on a clear route");
 }
 var backedUp = hevcMotion with { SendInterval = TimeSpan.FromMilliseconds(90), WaitedForRoom = true };
-for (int i = 0; i < 60; ++i) hevcTrial.Observe(backedUp);
-Check(!hevcTrial.PreferAvc && hevcTrial.BitrateMbps <= 2, "give cheaper HEVC a chance to recover");
-for (int i = 0; i < 12; ++i) hevcTrial.Observe(backedUp);
-Check(hevcTrial.PreferAvc && hevcTrial.BitrateMbps <= 3, "sustained HEVC stalls switch to AVC");
+for (int i = 0; i < 72; ++i) hevcTrial.Observe(backedUp);
+Check(hevcTrial.BitrateMbps <= 2, "sustained HEVC pressure reduces the rate");
 var flap = new VideoAdaptation(VideoProfile.Choices[4], internet: true);
 flap.Observe(hevcMotion);
-flap.Observe(longRoute with { RelayFallback = true });
-flap.Observe(hevcMotion);
-Check(!flap.PreferAvc, "keep HEVC after one handoff");
-flap.Observe(longRoute with { RelayFallback = true });
-Check(!flap.PreferAvc, "two short relay detours keep HEVC");
-flap.Observe(hevcMotion);
-flap.Observe(longRoute with { RelayFallback = true });
-Check(flap.PreferAvc, "repeated route failures switch to AVC");
-Console.WriteLine("PASS cautious Internet startup and HEVC delivery fallback");
+for (int i = 0; i < 4; ++i)
+{
+    flap.Observe(hevcMotion with { DirectMedia = false, RelayFallback = true });
+    flap.Observe(hevcMotion);
+    Check(flap.FramesPerSecond == 60 && flap.BitrateMbps == 3, "short relay detours preserve HEVC motion settings");
+}
+Console.WriteLine("PASS cautious Internet startup and repeated HEVC handoffs");
 
 for (uint i = 1; i <= 48; i++) lean.Observe(scroll with { ReceiptNumber = i, WaitedForRoom = i > 24 });
 Check(!lean.ReducedResolution && lean.BitrateMbps == 3, "keep inexpensive full-size motion across a short stall");
@@ -959,6 +1185,19 @@ sudden.Observe(silent with { PendingFrames = 7, OldestPendingAge = TimeSpan.From
 Check(sudden.BitrateMbps == 6, "one sudden stall cannot cause repeated early cuts");
 Console.WriteLine("PASS sudden UDP feedback stall preserves motion");
 
+var hevcRecoveryProbe = new VideoAdaptation(VideoProfile.Choices[4], internet: true);
+hevcRecoveryProbe.EncoderStarted(8, true);
+hevcRecoveryProbe.Observe(silent with { Codec = FrameCodec.Hevc420 });
+var busyHevc = hevcMotion with { PictureBytes = 11_000, WireBytes = 12_000 };
+for (uint i = 1; i <= 120; ++i) hevcRecoveryProbe.Observe(busyHevc with { ReceiptNumber = 835 + i });
+Check(hevcRecoveryProbe.BitrateMbps == 6 && hevcRecoveryProbe.FramesPerSecond == 60, "hold high-rate HEVC after congestion");
+for (uint i = 121; i <= 132; ++i)
+    hevcRecoveryProbe.Observe(busyHevc with { ReceiptNumber = 835 + i, PictureBytes = 15_000, WireBytes = 16_000 });
+for (uint i = 133; i <= 252; ++i) hevcRecoveryProbe.Observe(busyHevc with { ReceiptNumber = 835 + i });
+Check(hevcRecoveryProbe.BitrateMbps == 6, "a large burst breaks the clean window streak");
+for (uint i = 253; i <= 372; ++i) hevcRecoveryProbe.Observe(busyHevc with { ReceiptNumber = 835 + i });
+Check(hevcRecoveryProbe.BitrateMbps == 6.5, "probe gently after four seconds of steady HEVC delivery");
+
 var brief = new VideoAdaptation(VideoProfile.Choices[4], internet: true);
 brief.EncoderStarted(6, true);
 brief.Observe(silent);
@@ -993,9 +1232,11 @@ weak.Observe(hevcMotion with { ReceiptNumber = 10 });
 weak.Observe(delayedAck with { ReceiptNumber = 11 });
 Check(weak.BitrateMbps == 2.5 && weak.FramesPerSecond == 60 && !weak.ReducedResolution,
     "repeated long waits trim even a 3 Mbps target after the queue drains");
-for (uint i = 12; i < 252; i++) weak.Observe(hevcMotion with { ReceiptNumber = i });
+for (uint i = 12; i < 324; i++) weak.Observe(hevcMotion with { ReceiptNumber = i });
+Check(weak.BitrateMbps == 2.5 && weak.FramesPerSecond == 60, "hold HEVC quality after clustered outages without reducing cadence");
+for (uint i = 324; i < 372; i++) weak.Observe(hevcMotion with { ReceiptNumber = i });
 Check(weak.BitrateMbps == 2.75, "take a smaller first HEVC quality step after a stall");
-for (uint i = 252; i < 300; i++) weak.Observe(hevcMotion with { ReceiptNumber = i });
+for (uint i = 372; i < 420; i++) weak.Observe(hevcMotion with { ReceiptNumber = i });
 Check(weak.BitrateMbps == 3.25, "restore the usual HEVC step after sustained clear delivery");
 var intermittent = new VideoAdaptation(VideoProfile.Choices[4], internet: true);
 intermittent.EncoderStarted(1.75, true);

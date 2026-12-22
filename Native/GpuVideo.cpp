@@ -342,6 +342,13 @@ struct Encoder {
     bool haveDesktop = false, sentFirst = false, separatePointer = false;
     std::unique_ptr<EncoderTrace> trace;
 
+    HRESULT SetSize(UINT maxWidth, UINT maxHeight) {
+        const double ratio = std::min({1.0, double(maxWidth) / desktopWidth, double(maxHeight) / desktopHeight});
+        width = static_cast<UINT>(desktopWidth * ratio) & ~1U;
+        height = static_cast<UINT>(desktopHeight * ratio) & ~1U;
+        return width < 128 || height < 128 ? MF_E_INVALIDMEDIATYPE : S_OK;
+    }
+
     HRESULT Init(UINT fps, UINT bitrate, bool useWindowsCapture, EncoderStage& stage, const wchar_t* display,
                  bool useHevc, UINT maxWidth, UINT maxHeight, ID3D11Device* previous) {
         stage = EncoderStage::MediaFoundation;
@@ -368,10 +375,7 @@ struct Encoder {
         }
         if (!desktopWidth || !desktopHeight || desktopWidth > 8192 || desktopHeight > 8192)
             return MF_E_INVALIDMEDIATYPE;
-        const double ratio = std::min({1.0, double(maxWidth) / desktopWidth, double(maxHeight) / desktopHeight});
-        width = static_cast<UINT>(desktopWidth * ratio) & ~1U;
-        height = static_cast<UINT>(desktopHeight * ratio) & ~1U;
-        if (width < 128 || height < 128) return MF_E_INVALIDMEDIATYPE;
+        TRY(SetSize(maxWidth, maxHeight));
         // libaji uses a 1/fps time base. Media Foundation uses 100 ns units.
         duration = useHevc ? 1 : 10000000LL / fps;
         trackScrollVideo = fps == 60;
@@ -395,16 +399,20 @@ struct Encoder {
             TRY(live.Open());
             return live.api->create_encoder(gpu.d3d.Get(), width, height, fps, bitrate, &hevc);
         }
+        return StartMediaEncoder(fps, bitrate, stage);
+    }
+
+    HRESULT StartMediaEncoder(UINT fps, UINT bitrate, EncoderStage& stage) {
         TRY(convert.Create(gpu, desktopWidth, desktopHeight, width, height, fps,
             DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12));
 
-        // At 1.5 Mb/s a forced HEVC reference can consume over 120 ms.
-        // Prepare a light filter for that input only. The next prediction
-        // uses the original desktop at the same coded size.
+        // Soften fine detail on the forced recovery input to limit the
+        // burst at low bitrates. The next prediction uses the original
+        // desktop and the coded size stays at 1080p throughout.
         targetBitrate = bitrate;
         if (internet && main420 && fps >= 50 && width == 1920 && height == 1080 &&
             desktopWidth == width && desktopHeight == height) {
-            constexpr UINT w = 1792, h = 1008;
+            constexpr UINT w = 1600, h = 900;
             constexpr auto rgb = DXGI_FORMAT_B8G8R8A8_UNORM;
             if (SUCCEEDED(reduceRefresh.Create(gpu, width, height, w, h, fps, rgb, rgb)) &&
                 SUCCEEDED(expandRefresh.Create(gpu, w, h, width, height, fps, rgb, DXGI_FORMAT_NV12))) {
@@ -825,7 +833,7 @@ struct Encoder {
         if (row) row->alloc = EncoderTrace::Now();
         TRY(gpu.Texture(width, height, DXGI_FORMAT_NV12, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, texture));
         if (row) row->allocated = EncoderTrace::Now();
-        const bool filtered = refreshTime == nextTime && targetBitrate <= 1500000 && refreshPixels &&
+        const bool filtered = refreshTime == nextTime && targetBitrate <= 5000000 && refreshPixels &&
             SUCCEEDED(reduceRefresh.Blit(desktop.Get(), 0, refreshPixels.Get())) &&
             SUCCEEDED(expandRefresh.Blit(refreshPixels.Get(), 0, texture.Get(), trace.get(), row));
         if (!filtered) TRY(convert.Blit(desktop.Get(), 0, texture.Get(), trace.get(), row));
@@ -1412,6 +1420,30 @@ extern "C" __declspec(dllexport) HRESULT __cdecl LanOpenVideoEncoder(
 
 extern "C" __declspec(dllexport) UINT __cdecl LanFrameTiming(void* encoder) {
     return static_cast<Encoder*>(encoder)->frameTiming;
+}
+
+// Resolution changes leave the desktop, capture session and D3D device intact.
+// A new transform supplies a clean reference boundary and fresh parameter sets.
+extern "C" __declspec(dllexport) HRESULT __cdecl LanResizeInternetHevc(
+    void* encoder, UINT fps, UINT bitrate, BOOL reduced) {
+    auto* enc = static_cast<Encoder*>(encoder);
+    if (!enc || !enc->internet || !enc->main420 || !fps || fps > MaxFps ||
+        bitrate < 1000000 || bitrate > 36000000) return E_INVALIDARG;
+    Apartment apartment;
+    TRY(apartment.result);
+    TRY(enc->SetSize(reduced ? 1280 : MaxWidth, reduced ? 720 : MaxHeight));
+    enc->events.Reset();
+    enc->transform = {};
+    enc->convert = {};
+    enc->reduceRefresh = {};
+    enc->expandRefresh = {};
+    enc->refreshPixels.Reset();
+    enc->requests = enc->outputs = enc->graphicsInputsInFlight = 0;
+    enc->sentFirst = enc->preparedDesktop = enc->skippedIdle = false;
+    enc->lastGraphicsInput = {};
+    enc->refreshTime = -1;
+    auto stage = EncoderStage::Conversion;
+    return enc->StartMediaEncoder(fps, bitrate, stage);
 }
 
 extern "C" __declspec(dllexport) HRESULT __cdecl LanCreateDisplayEncoder(

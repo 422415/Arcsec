@@ -16,7 +16,7 @@ final class DirectVideo implements Closeable {
     private static final long HANDOFF_NS=320_000_000L;
     private static final int PACKET=1200, HEADER=12, TAG=16, PAYLOAD=PACKET-HEADER-TAG;
     private static final int COOKIE=0x2112a442, STRIPE_SIZE=12;
-    private static final int REFRESH_REQUEST=-3, BUFFERED_PICTURE=-4, RETURN_REQUEST=-5;
+    private static final int REFRESH_REQUEST=-3, BUFFERED_PICTURE=-4, RETURN_REQUEST=-5, HANDOFF_REPAIR=-6;
     private final DatagramSocket udp;
     private final byte[] buffer=new byte[PACKET+1], plain=new byte[PAYLOAD];
     private final DatagramPacket packet=new DatagramPacket(buffer,buffer.length);
@@ -32,9 +32,9 @@ final class DirectVideo implements Closeable {
     private final SecretKeySpec videoKey;
     final String route;
     int repairs, recovered, receiptRepeats;
-    boolean fastRepair;
+    boolean fastRepair,hevc;
     private boolean returning;
-    int wholeRequests,copyRequests,copyWins,aheadRequests,aheadReady;
+    int wholeRequests,copyRequests,copyWins,copyDeferrals,aheadRequests,aheadReady;
     int selective,refreshRequests,restarts,abandoned,reused,handoffWins;
     private int restartAt;
     private long lastRefresh;
@@ -47,8 +47,13 @@ final class DirectVideo implements Closeable {
     private KernelReceiver kernel;
     private long previousStamp,clockOffset;
     private long probeSent,probeAfter,restoredAt;
+    Diagnostics probes;
+    private long sampleAfter,echoThrough;
+    private boolean confirmed;
     private int replies;
-    private int probeBoundary,returnBoundary;
+    private int probeBoundary,returnBoundary,handoffArrival;
+    private long lastValidUdp;
+    private boolean waitingForUdp;
     long datagrams,stamped;
     Timing timing;
 
@@ -58,7 +63,7 @@ final class DirectVideo implements Closeable {
         int frame,parts,ahead,requests,recovered;
         boolean fromRelay;
         long gap,outside,wait,process,first,assembly,fragmentGap,queued;
-        long kernelGap=-1,kernelAtWait=-1,kernelAge=-1;
+        long kernelGap=-1,kernelAtWait=-1,kernelAge=-1,kernelGapEnd;
     }
 
     private static Mac mac(byte[] offer) throws GeneralSecurityException {
@@ -226,20 +231,27 @@ final class DirectVideo implements Closeable {
 
     // The single picture reader sends these immediately after validating the
     // entire record. Decoder progress continues independently on pinned TLS.
-    void arrived(int id) throws IOException {
+    void arrived(int id,boolean shared) throws IOException {
         byte[] bytes=new byte[37];
         // A request for a slow tail can race the original packets. Signal
         // loss only for parity recovery or a repair with a successor in hand.
         boolean loss=timing.recovered>0 || (timing.requests>0 && newest>id);
-        sendReceipt(bytes,id,loss);
+        sendReceipt(bytes,id,(loss?1:0)|(shared?2:0));
     }
 
     void relayArrived(int id) throws IOException {
-        sendReceipt(new byte[37],id,false);
+        sendReceipt(new byte[37],id,0);
     }
 
-    private void sendReceipt(byte[] bytes,int id,boolean loss) throws IOException {
-        ByteBuffer.wrap(bytes).putInt(id).put((byte)(loss?1:0));
+    // Before the first signed boundary, even an authentic late original
+    // could acknowledge a picture ahead of the ordered RESUME_RELAY.
+    void handoffArrived(int id) throws IOException {
+        if(probeBoundary==0)handoffArrival=id;
+        else if(id<=probeBoundary)relayArrived(id);
+    }
+
+    private void sendReceipt(byte[] bytes,int id,int flags) throws IOException {
+        ByteBuffer.wrap(bytes).putInt(id).put((byte)flags);
         feedback.update(bytes,0,5);
         try{feedback.doFinal(bytes,5);}catch(ShortBufferException error){throw new IOException(error);}
         lastArrival=bytes;
@@ -262,12 +274,30 @@ final class DirectVideo implements Closeable {
         return mask;
     }
 
-    void startProbes(){
+    void startHandoff(int next){
+        startProbes();
+        waitingForUdp=true;
+        if(probes!=null)probes.handoffStarted(next,lastValidUdp);
+    }
+
+    private void validUdp(long now){
+        lastValidUdp=now;
+        if(!waitingForUdp)return;
+        waitingForUdp=false;
+        if(probes!=null)probes.handoffTraffic(now);
+        // A challenge sent into the outage may never get a reply. Shorten
+        // only its first retry. Traffic itself counts as neither proof.
+        if(probeSent!=0 && probeBoundary==0 && !confirmed)
+            probeAfter=Math.min(probeAfter,probeSent+75_000_000L);
+    }
+
+    private void startProbes(){
         probeSent=0;
-        replies=probeBoundary=returnBoundary=0;
-        long now=System.nanoTime();
-        // Do not flap between transports if only short bursts get through.
-        probeAfter=now+(restoredAt!=0 && now-restoredAt<5_000_000_000L?3_000_000_000L:0);
+        sampleAfter=echoThrough=0;
+        confirmed=false;
+        replies=probeBoundary=returnBoundary=handoffArrival=0;
+        // Even on a repeat outage, race the first relay picture immediately.
+        probeAfter=System.nanoTime();
     }
 
     void pause(int next){
@@ -281,7 +311,11 @@ final class DirectVideo implements Closeable {
         moving=false;
         lastArrival=null;
         previousStamp=clockOffset=0;
-        if(returnBoundary==0)startProbes();
+        if(returnBoundary==0){
+            startProbes();
+            // Discourage rapid switching only once relay video is usable.
+            if(restoredAt!=0 && probeAfter-restoredAt<5_000_000_000L)probeAfter+=3_000_000_000L;
+        }
     }
 
     byte[] takeBuffered(int id) throws IOException {
@@ -302,59 +336,124 @@ final class DirectVideo implements Closeable {
         repair.update(query,0,9);
         try{repair.doFinal(query,9);}catch(ShortBufferException error){throw new IOException(error);}
         udp.send(new DatagramPacket(query,query.length));
-        probeSent=now;
+        sampleAfter=now+50_000_000L;
     }
 
-    private boolean verifiedReply(int type,int length,long now){
-        if(packet.getLength()!=length+32 || buffer[0]!=type || probeSent==0 ||
-                ByteBuffer.wrap(buffer).getLong(1)!=probeSent || now-probeSent>700_000_000L)return false;
+    private boolean authentic(int type,int length){
+        if(packet.getLength()!=length+32 || buffer[0]!=type)return false;
         repair.update(buffer,0,length);
         return MessageDigest.isEqual(repair.doFinal(),Arrays.copyOfRange(buffer,length,length+32));
     }
 
+    // Time the second challenge from the first send, allowing for its RTT.
+    private void nextChallenge(long sent,long now){
+        if(probes==null)return;
+        long rtt=now-sent;
+        if(rtt<=150_000_000L)probeAfter=sent+(rtt<=80_000_000L?75_000_000L:150_000_000L);
+    }
+
+    // A sample can prompt a retry but never count as a recovery challenge.
+    private boolean echo(long now){
+        if(!authentic(3,9))return false;
+        long sent=ByteBuffer.wrap(buffer).getLong(1);
+        if(now>=sent && now-sent<=700_000_000L){
+            if(sent==probeSent && probeSent!=0){
+                confirmed=true;
+                if(replies==0)nextChallenge(sent,now);
+                else if(probes!=null && now-sent<=150_000_000L)probeAfter=now;
+            }else if(probeSent!=0 && sent>probeSent && !confirmed && replies==0 && now-sent<=80_000_000L){
+                // The first challenge can reach Windows before RESUME_RELAY.
+                probeAfter=Math.min(probeAfter,probeSent+150_000_000L);
+            }
+            if(probes!=null && sent>echoThrough){
+                echoThrough=sent;
+                validUdp(now);
+                probes.udpPulse(now,now-sent);
+            }
+        }
+        return true;
+    }
+
     // Two different challenges must confirm the same frozen UDP sequence.
     // A late original can still win replay but cannot finish the return.
-    private void handoffReply(long now) throws IOException {
-        if(!verifiedReply(5,13,now))return;
+    private void handoffReply(int next,long now) throws IOException {
+        if(probeSent==0 || now-probeSent>700_000_000L || !authentic(5,13) ||
+                ByteBuffer.wrap(buffer).getLong(1)!=probeSent)return;
+        if(probes!=null)probes.udpPulse(now,now-probeSent);
+        long sent=probeSent;
         probeSent=0;
         int boundary=ByteBuffer.wrap(buffer).getInt(9);
         if(boundary<=0)return;
+        validUdp(now);
+        if(handoffArrival!=0){
+            if(handoffArrival==next-1 && handoffArrival<=boundary)relayArrived(handoffArrival);
+            handoffArrival=0;
+        }
         if(boundary==probeBoundary && ++replies>=2){
             request(boundary,RETURN_REQUEST);
             returnBoundary=boundary;
             replies=0;
         }else{
+            // Only the first fresh boundary reply can request the missing
+            // reference. A later buffered picture must actually need it.
+            if(probeBoundary==0 && now-sent<=150_000_000L && next<boundary &&
+                    restartAt<=next && bufferedAfter(next)>0){
+                request(next,HANDOFF_REPAIR);
+                wholeRequests++;
+            }
             probeBoundary=boundary;
             replies=1;
+            nextChallenge(sent,now);
         }
     }
 
     boolean earlyReturn(){return returnBoundary!=0;}
     boolean newDirectPicture(){return earlyReturn() && timing.frame>returnBoundary;}
-    long nextProbeDelay(){return Math.max(0,probeAfter-System.nanoTime());}
+    long nextProbeDelay(long waitingSince){
+        // End the hold if playback on this relay also stalls. Keep the
+        // normal spacing and both proofs once a challenge is outstanding.
+        long now=System.nanoTime();
+        long due=probes==null?probeAfter:Math.min(probeAfter,sampleAfter);
+        if(probeSent==0 && replies==0){
+            long limit=waitingSince+200_000_000L;
+            due=Math.min(due,limit);
+            if(now>=limit)probeAfter=Math.min(probeAfter,now);
+        }
+        return Math.max(0,due-now);
+    }
 
     // Only the video reader touches this socket's receive queue and the repair MAC.
     boolean routeReady(){
         long now=System.nanoTime();
-        if(now<probeAfter)return false;
-        probeAfter=now+300_000_000L;
+        if(now<probeAfter && (probes==null || now<sampleAfter))return false;
         try{
-            if(probeSent!=0){
-                boolean valid=false;
-                udp.setSoTimeout(1);
+            if(probeSent!=0 || probes!=null){
+                if(kernel==null)udp.setSoTimeout(1);
                 try{
                     // Old video fragments may still be queued from the outage.
                     for(int i=0;i<64;i++){
-                        packet.setLength(buffer.length);
-                        udp.receive(packet);
-                        if(verifiedReply(3,9,now)){
-                            valid=true;
-                            break;
+                        if(kernel!=null){
+                            int n=kernel.receive(0);
+                            if(n<0)break;
+                            packet.setLength(n);
+                        }else{
+                            packet.setLength(buffer.length);
+                            udp.receive(packet);
                         }
+                        echo(System.nanoTime());
+                        if(probes==null && confirmed)break;
                     }
                 }catch(SocketTimeoutException noReply){ /* Stay on the relay. */ }
-                finally{udp.setSoTimeout(20);socketTimeout=20;}
-                replies=valid?replies+1:0;
+                finally{if(kernel==null){udp.setSoTimeout(20);socketTimeout=20;}}
+            }
+            // Two distinct authenticated recovery challenges are still
+            // required. Fast replies can shorten the wait between them.
+            now=System.nanoTime();
+            boolean evaluate=now>=probeAfter;
+            if(evaluate)probeAfter=now+300_000_000L;
+            if(evaluate && probeSent!=0){
+                replies=confirmed?replies+1:0;
+                confirmed=false;
                 if(replies>=2){
                     replies=0;
                     probeSent=0;
@@ -363,9 +462,12 @@ final class DirectVideo implements Closeable {
                 }
             }
             challenge(now,2);
+            if(evaluate)probeSent=now;
         }catch(IOException unavailable){
+            confirmed=false;
             replies=0;
             probeSent=0;
+            sampleAfter=probeAfter=now+300_000_000L;
         }
         return false;
     }
@@ -391,6 +493,7 @@ final class DirectVideo implements Closeable {
         byte[][] parity;
         int received,recovered;
         private long[] retryAt;
+        private long lastRetry;
 
         // Parity follows the last data packet. Either that or a newer
         // picture proves the sender has already sent the tail.
@@ -408,7 +511,15 @@ final class DirectVideo implements Closeable {
 
         void markRepair(int i,long now){
             if(retryAt==null)retryAt=new long[count];
-            retryAt[i]=retryAt[i]==0?now+80_000_000L:Long.MAX_VALUE;
+            if(retryAt[i]==0)retryAt[i]=now+80_000_000L;
+            else{
+                retryAt[i]=Long.MAX_VALUE;
+                lastRetry=now;
+            }
+        }
+
+        boolean repairsExhausted(){
+            return lastRetry!=0 && nextRepair(0,count,Long.MAX_VALUE-1)==count;
         }
         long firstFragment,lastFragment,maxGap,complete;
         Picture(int size,int count,int stripes){
@@ -444,7 +555,7 @@ final class DirectVideo implements Closeable {
         if(n<=HEADER+TAG || n>PACKET)return 0;
         ByteBuffer b=ByteBuffer.wrap(buffer);
         int id=b.getInt(), size=b.getInt(), i=b.getInt();
-        if(size<13 || size>LanSession.MAX_FRAME+28)return 0;
+        if(size<13 || size>LanSession.MAX_FRAME+44)return 0;
         int count=(size+PAYLOAD-1)/PAYLOAD, stripes=(count+STRIPE_SIZE-1)/STRIPE_SIZE;
         boolean fec=i<0;
         if(fec ? count<2 || ~i>=stripes || n!=PACKET :
@@ -498,7 +609,10 @@ final class DirectVideo implements Closeable {
             clockOffset=offset;
         }
         previousStamp=stamp;
-        timing.kernelGap=Math.max(timing.kernelGap,gap);
+        if(gap>timing.kernelGap){
+            timing.kernelGap=gap;
+            timing.kernelGapEnd=arrived-Math.max(0,wall-stamp);
+        }
         if(wait>timing.wait){
             timing.wait=wait;
             timing.kernelAtWait=gap;
@@ -529,25 +643,36 @@ final class DirectVideo implements Closeable {
         long wait=backupWait(later,partial);
         // Avoid queueing stale video on a relay that usually loses the
         // race. Recheck on a real stall, so it can earn its way back.
-        if(delay>=Math.max(160_000_000L,roundTrip*3))
+        if(slowRoute(delay))
             return Math.max(wait,later?90_000_000L:160_000_000L);
         if(later || (!moving && !partial))return wait;
-        if(moving && framePeriod>0 && framePeriod<=20_000_000L){
+        if(moving && framePeriod<=20_000_000L){
             if(!partial)wait=Math.max(wait,70_000_000L);
-            // Back off only after unused replies. A relay that takes longer
-            // than two frames rarely wins a race against a short radio pause.
-            long penalty=Math.min(backoff,Math.max(0,delay-2*framePeriod));
-            return Math.min(wait+backoff,partial?76_000_000L:90_000_000L)+penalty;
+            return Math.min(wait+backoff,partial?76_000_000L:90_000_000L);
         }
         return wait+backoff;
     }
 
+    private boolean slowRoute(long delay){
+        return delay>=Math.max(160_000_000L,roundTrip*3);
+    }
+
+    // Use the inactive path only as evidence about an unconfirmed gap.
+    // A simultaneous radio pause can release old TLS probes in a burst.
+    long pairedWait(boolean partial,long wait,long backoff,long delay,long since,long now){
+        if(backoff>=24_000_000L && !probes.liveRelay(since,now))return Math.max(wait,160_000_000L);
+        if(!partial && backoff==0 && delay>0 && delay<=80_000_000L &&
+                framePeriod<=20_000_000L && probes.recoveredRelay(since,now))
+            return backupWait(false,false);
+        return wait;
+    }
+
     // Keep several repairs in flight on the same socket, but only read()
     // releases pictures to the decoder, strictly in reference order.
-    private void repairGaps(int next,long now,long headAdvance) throws IOException {
+    private void repairGaps(int next,long now,long headAdvance,int lookahead) throws IOException {
         if(now<batchAfter || newest<next)return;
         int budget=8;
-        for(int offset=0;offset<=Math.min(7,newest-next) && budget>0;offset++){
+        for(int offset=0;offset<=Math.min(lookahead,newest-next) && budget>0;offset++){
             int id=next+offset,slot=id%WINDOW;
             Picture p=pending.get(id);
             if(p!=null && p.received==p.count)continue;
@@ -557,7 +682,7 @@ final class DirectVideo implements Closeable {
                 repairAfter[slot]=(p==null?now:p.firstFragment)+(id<newest?6_000_000L:12_000_000L);
             // A second hole can appear while a previous fragment is being
             // retried. Don't let that retry's 80 ms timer block a first NACK.
-            if(fastRepair && offset==0 && p!=null && p.count>=6){
+            if(fastRepair && offset==0 && p!=null){
                 int sentThrough=p.sentThrough(id<newest);
                 if(sentThrough>p.received && p.nextRepair(0,sentThrough,Long.MIN_VALUE)<sentThrough)
                     repairAfter[slot]=Math.min(repairAfter[slot],p.firstFragment+6_000_000L);
@@ -586,7 +711,7 @@ final class DirectVideo implements Closeable {
                 long quiet=roundTrip==0?80_000_000L:Math.max(28_000_000L,Math.min(80_000_000L,roundTrip));
                 int limit=p.sentThrough(id<newest);
                 boolean paused=now-p.lastFragment>=quiet;
-                if(paused && (!fastRepair || p.count<=STRIPE_SIZE))limit=p.count;
+                if(paused && !fastRepair)limit=p.count;
                 int allowance=offset==0?budget:Math.min(4,budget);
                 int i=p.nextRepair(0,limit,due);
                 while(i<limit && sent<allowance){
@@ -596,8 +721,8 @@ final class DirectVideo implements Closeable {
                     i=p.nextRepair(i+1,limit,due);
                 }
                 more=i<limit;
-                // A pause mid-refresh can be pacing. Probe only the last
-                // packet until it, parity or a successor proves the tail was sent.
+                // Silence can be pacing even within one stripe. Probe just
+                // the last packet until the sender's progress is confirmed.
                 if(paused && limit<p.count && sent<allowance && p.nextRepair(p.count-1,p.count,due)<p.count){
                     request(id,p.count-1);
                     p.markRepair(p.count-1,now);
@@ -634,17 +759,22 @@ final class DirectVideo implements Closeable {
         return held;
     }
 
-    // A confirmed hole gets one direct repair round before a refresh.
-    // The host independently checks the two buffered receipts and rate limit.
-    private long refreshWait(){
-        return Math.max(55_000_000L,Math.min(90_000_000L,roundTrip+12_000_000L));
+    // Only complete successors count. At HEVC 60 fps, ask after three
+    // frame periods, or two if a burst has already blocked four pictures.
+    long refreshWait(int held){
+        long normal=held>=4?45_000_000L:Math.max(55_000_000L,Math.min(90_000_000L,roundTrip+12_000_000L));
+        return hevc && framePeriod>0 && framePeriod<=20_000_000L
+                ?Math.min(normal,(held>=4?2:3)*framePeriod):normal;
     }
 
-    // A late burst can expose the missing picture just as we switch
-    // routes. Leave time for the request and the paced IDR to arrive.
+    private long refreshBudget(){
+        return Math.min(160_000_000L,roundTrip+80_000_000L);
+    }
+
+    // Leave time for the request and the paced IDR to arrive.
     boolean refreshFits(long waited){
         return framePeriod==0 || framePeriod>20_000_000L || roundTrip==0 ||
-                waited+Math.min(160_000_000L,roundTrip+80_000_000L)<HANDOFF_NS;
+                waited+refreshBudget()<HANDOFF_NS;
     }
 
     private byte[] complete(int next,Picture picture){
@@ -673,13 +803,15 @@ final class DirectVideo implements Closeable {
             try{udp.receive(packet);}catch(SocketTimeoutException wait){return -1;}
         }
         long arrived=System.nanoTime();
+        if(probes!=null && echo(arrived))return -1;
         if(packet.getLength()==45 && buffer[0]==5 && !returning && probeSent!=0){
-            handoffReply(arrived);
+            handoffReply(next,arrived);
             return -1;
         }
         recordArrival(arrived,arrived-waitingSince,kernel==null?0:kernel.timestamp,
                 System.currentTimeMillis()*1_000_000L);
         int id=accept(next,arrived);
+        if(id>0)validUdp(arrived);
         if(id>newest)newest=id;
         if((returning || fastRepair) && id>next && id>restartAt){
             Picture later=pending.get(id);
@@ -698,6 +830,15 @@ final class DirectVideo implements Closeable {
         return next;
     }
 
+    // A short reordered chain is usually worth keeping. After a stall even
+    // one old reference can cost a repair round or a burst of stale decodes.
+    // receive() only promotes complete IDRs with their own configuration.
+    private boolean staleChain(int next,Picture head,long now){
+        return restartAt>next && (restartAt-next>=3 ||
+                (head!=null && now-head.firstFragment>=80_000_000L) ||
+                (moving && lastComplete!=0 && now-lastComplete>=80_000_000L));
+    }
+
     // Race a single ordered record in either direction. Only an authenticated
     // IDR with its parameter sets may jump over an older relay reference.
     byte[] raceReplay(int next,Future<?> relay,boolean probe) throws IOException {
@@ -711,10 +852,13 @@ final class DirectVideo implements Closeable {
             if(probe && now>=probeAfter){
                 if(probeSent!=0)replies=0;
                 challenge(now,4);
+                probeSent=now;
                 probeAfter=now+300_000_000L;
+            }else if(probes!=null && !returning && now>=sampleAfter){
+                challenge(now,2);
             }
             Picture p=pending.get(next);
-            if(restartAt>next && (p==null || p.complete==0 || restartAt-next>=3)){
+            if(restartAt>next && (p==null || p.complete==0 || staleChain(next,p,now))){
                 next=jump(next);
                 p=pending.get(next);
             }
@@ -722,6 +866,9 @@ final class DirectVideo implements Closeable {
                 handoffWins++;
                 return complete(next,p);
             }
+            // Until the host confirms its frozen sequence, a delayed relay
+            // record can still lose to a targeted repair of the UDP head.
+            if(probe && probeBoundary==0 && p!=null && newest>next)repairGaps(next,now,0,0);
             if(receive(next,3,since)>=0)since=System.nanoTime();
         }
         return null;
@@ -739,26 +886,33 @@ final class DirectVideo implements Closeable {
         silenceDeadline=0;
         if(previousDeadline!=0)deadline=previousDeadline;
         boolean seenFragment=false,askedRelay=false,checkedRelay=false,askedRefresh=false;
+        boolean deferredCopy=false;
         long directUntil=0,lastProgress=0,confirmedAt=0;
-        long repeatAt=timing.started+50_000_000L;
+        boolean directMotion=moving && fastRepair && previousDeadline==0 && next>1;
+        int repeatLimit=directMotion?5:3;
+        boolean fastFeedback=directMotion && framePeriod>0 && framePeriod<=20_000_000L &&
+                roundTrip>0 && roundTrip<=80_000_000L;
+        long repeatAt=timing.started+(fastFeedback?40_000_000L:50_000_000L);
         int repeated=0;
         long waitingSince=timing.started;
         for(;;){
             Picture picture=pending.get(next);
             // Once a stall releases a burst, don't feed a stale dependency
             // chain to the decoder if a newer validated IDR is already here.
-            if(restartAt-next>=3){
+            long now=System.nanoTime();
+            if(staleChain(next,picture,now)){
                 next=jump(next);
                 continue;
             }
             if(picture!=null && picture.complete!=0)return complete(next,picture);
-            long now=System.nanoTime();
             long wake=deadline,headAdvance=0;
             if(fastRepair){
                 // Advance past an unrecoverable reference only when a complete
                 // authenticated IDR carries its own decoder configuration.
                 long waiting=now-timing.started;
-                if(restartAt>next && (waiting>=45_000_000L || now-pending.get(restartAt).complete>=45_000_000L)){
+                int held=newest>next?bufferedAfter(next):0;
+                if(restartAt>next && (waiting>=45_000_000L || now-pending.get(restartAt).complete>=45_000_000L ||
+                        (held>=4 && waiting>=refreshWait(held)))){
                     next=jump(next);
                     continue;
                 }
@@ -778,9 +932,11 @@ final class DirectVideo implements Closeable {
                     copyWins++;
                     return copy;
                 }
-                // During a radio pause even the next frame number can be
-                // missing. Give UDP one bounded repair before changing routes.
-                if(moving && picture==null && newest<next && requested[next%WINDOW]==0 &&
+                // Do not add a speculative retransmission when both routes
+                // are quiet. Keep sending receipts and repairing known holes.
+                boolean quiet=moving && newest<next && probes!=null && waiting>=70_000_000L &&
+                        probes.relayQuiet(timing.started,now);
+                if(moving && !quiet && picture==null && newest<next && requested[next%WINDOW]==0 &&
                         waiting>=Math.max(115_000_000L,roundTrip*2) && now>=wholeAfter){
                     request(next,-1);
                     requested[next%WINDOW]=1;
@@ -790,16 +946,35 @@ final class DirectVideo implements Closeable {
                 // An ongoing keyframe can span many packets. Leave it alone
                 // while data is still flowing and no successor has arrived.
                 if(!askedRelay && previousDeadline==0 && session.canRequestCopy(next,now)){
-                    long due=timing.started+backupWait(newest>next,picture!=null,
-                            session.backupBackoff(),session.backupDelay());
+                    long backoff=session.backupBackoff(),delay=session.backupDelay();
+                    // Probe spacing can recover well before the copy EWMA.
+                    // Try normal timing once the cooldown has expired. Never
+                    // overlap a batch.
+                    boolean later=newest>next;
+                    boolean paired=moving && !later && probes!=null && !session.awaitingCopy();
+                    boolean recovered=paired && (backoff!=0 || slowRoute(delay)) &&
+                            probes.recoveredRelay(timing.started,now);
+                    boolean trial=recovered && slowRoute(delay);
+                    if(trial)delay=0;
+                    if(recovered)backoff=0;
+                    long wait=backupWait(later,picture!=null,backoff,delay);
+                    if(paired)wait=pairedWait(picture!=null,wait,backoff,delay,timing.started,now);
+                    long due=timing.started+wait;
                     // When a successor first reveals a missing picture, allow
                     // 6 ms for reordering and 6 ms for a fast UDP repair.
-                    if(newest>next && directUntil==0 && requested[next%WINDOW]==0)
+                    if(later && directUntil==0 && requested[next%WINDOW]==0)
                         directUntil=now+12_000_000L;
                     due=Math.max(due,directUntil);
-                    if(picture!=null && newest<=next)due=Math.max(due,picture.lastFragment+12_000_000L);
+                    if(picture!=null && !later)due=Math.max(due,picture.lastFragment+12_000_000L);
+                    // Check even the 24–40 ms hole timer after three unused
+                    // replies. Recheck on each poll without extending the wait.
                     if(now<due)wake=Math.min(wake,due);
-                    else if(now<deadline && session.requestCopy(next,timing.started)){
+                    else if(now<deadline && !quiet && backoff>=36_000_000L && (paired || later) &&
+                            probes!=null && probes.relayLagging(timing.started,now,later)){
+                        if(!deferredCopy)copyDeferrals++;
+                        deferredCopy=true;
+                    }else if(now<deadline && !quiet && session.requestCopy(next,timing.started,
+                            backupWait(later,picture!=null,0,delay),backoff,due,trial)){
                         askedRelay=true;
                         copyRequests++;
                         // TLS always carries the same id if the UDP hint is lost.
@@ -809,24 +984,33 @@ final class DirectVideo implements Closeable {
                         }
                     }
                 }
-                int held=newest>next?bufferedAfter(next):0;
-                boolean single=held>0 && picture!=null && picture.received==picture.count-1;
+                boolean tail=held>0 && picture!=null && picture.count-picture.received<=2;
                 boolean blocked=picture!=null && picture.count>=6 && picture.count-picture.received<=2 &&
                         picture.sentThrough(newest>next)==picture.count && requested[next%WINDOW]>0;
                 long retry=0;
-                if(single || blocked){
-                    if(single && confirmedAt==0)confirmedAt=now;
-                    // The tail has arrived or been passed. Even a multi-stripe
-                    // refresh can now need only one or two targeted repairs.
-                    retry=roundTrip==0?40_000_000L:Math.max(24_000_000L,Math.min(50_000_000L,roundTrip*3/4));
-                    headAdvance=80_000_000L-retry;
+                if(tail || blocked){
+                    if(tail && confirmedAt==0)confirmedAt=now;
+                    // Two complete successors justify an earlier second
+                    // attempt. Preserve reordering time for the first one.
+                    if(held>=2)retry=roundTrip==0?30_000_000L:Math.max(18_000_000L,Math.min(35_000_000L,roundTrip/2));
+                    else retry=roundTrip==0?40_000_000L:Math.max(24_000_000L,Math.min(50_000_000L,roundTrip*3/4));
+                    if(requested[next%WINDOW]>0)headAdvance=80_000_000L-retry;
                 }
-                if(held>=2 && !askedRefresh && now<deadline && refreshFits(waiting)){
-                    long after=held>=4?45_000_000L:refreshWait();
+                if(held>=2 && !askedRefresh && now<deadline){
+                    boolean late=!refreshFits(waiting);
+                    long after=refreshWait(held);
                     long refreshAt=timing.started+after;
+                    // A late socket wake can cross both deadlines. Give a due
+                    // retry its normal chance before requesting an entire IDR.
+                    if(tail && now>=refreshAt && !picture.repairsExhausted())
+                        repairGaps(next,now,headAdvance,0);
                     // Give both direct attempts a chance. Shorten the wait if
                     // four complete pictures are already blocked behind us.
-                    if(single){
+                    if(tail && picture.repairsExhausted()){
+                        // Time the last chance for a repair from the actual
+                        // retry, even if the hole became clear much later.
+                        refreshAt=Math.max(refreshAt,picture.lastRetry+Math.max(12_000_000L,retry/2));
+                    }else if(tail){
                         long allowance=held>=4?retry+12_000_000L:2*retry+12_000_000L;
                         refreshAt=Math.min(timing.started+(held>=4?90_000_000L:150_000_000L),
                                 Math.max(refreshAt,confirmedAt+allowance));
@@ -835,12 +1019,18 @@ final class DirectVideo implements Closeable {
                     // margin above the host's 500 ms severe-stall rate limit.
                     if(lastRefresh!=0)refreshAt=Math.max(refreshAt,lastRefresh+(held>=4?600_000_000L:2_000_000_000L));
                     if(now<refreshAt)wake=Math.min(wake,refreshAt);
-                    else{
+                    // A late burst of complete pictures can prove that UDP
+                    // has recovered while the relay is still silent. Allow
+                    // one refresh inside the existing progress deadline.
+                    else if(!late || (moving && lastProgress!=0 && now-lastProgress<=60_000_000L &&
+                            waiting+refreshBudget()<=800_000_000L && probes!=null &&
+                            probes.relayQuiet(timing.started,now))){
                         request(next,REFRESH_REQUEST);
                         lastRefresh=now;
                         askedRefresh=true;
                         refreshRequests++;
-                        deadline=Math.max(deadline,now+Math.min(110_000_000L,after+20_000_000L));
+                        if(late)checkedRelay=true; // Do not stack another relay grace period.
+                        deadline=Math.max(deadline,now+(late?refreshBudget():Math.min(110_000_000L,after+20_000_000L)));
                     }
                 }
             }
@@ -858,32 +1048,48 @@ final class DirectVideo implements Closeable {
                     deadline=now+grace;
                 }else if(!checkedRelay && askedRelay && !seenFragment && pending.isEmpty()){
                     // An empty reply with no video at all can mean the host
-                    // is waiting for feedback before encoding this picture.
+                    // is waiting for feedback. Skip the extra grace only if
+                    // moving video stopped and TLS is still arriving on time.
+                    if(moving && probes!=null && probes.liveRelay(timing.started,now))return null;
                     deadline=now+100_000_000L;
                 }else{
                     // A post-stall keyframe can still be arriving with no
                     // successor. Only new authenticated fragments advance
-                    // lastFragment. Silence and duplicates earn no extra time.
+                    // lastFragment.
                     long progress=bufferedAfter(next)>=2?lastProgress:0;
                     if(picture!=null && picture.received>0)
                         progress=Math.max(progress,picture.lastFragment);
-                    if(progress==0)return null;
                     long grace=Math.max(100_000_000L,Math.min(180_000_000L,roundTrip+40_000_000L));
-                    deadline=Math.min(timing.started+800_000_000L,progress+grace);
-                    if(deadline<=now)return null;
+                    deadline=progress==0?now:Math.min(timing.started+800_000_000L,progress+grace);
+                    if(deadline<=now){
+                        // When both paths went quiet, let direct recovery race
+                        // the relay a little longer. Recheck every socket poll
+                        // and never move the cap forward on an empty reply.
+                        long limit=timing.started+560_000_000L;
+                        if(!moving || probes==null || now>=limit || !probes.relayFellSilent(timing.started,now))
+                            return null;
+                        deadline=Math.min(limit,now+20_000_000L);
+                    }
                 }
                 checkedRelay=true;
                 wake=deadline;
             }
-            // Silence can mean our last feedback went missing. Repeat the same
-            // authenticated high-water mark without advancing the frame number.
-            if(lastArrival!=null && repeated<3 && now>=repeatAt && pending.isEmpty()){
-                sendArrival();
-                receiptRepeats++;
-                repeated++;
-                repeatAt=now+80_000_000L;
+            // A half-received picture can stall with the same lost ACK as
+            // an empty window. Wait for a quiet gap between fragments and
+            // repeat only the last authenticated cumulative receipt.
+            if(lastArrival!=null && repeated<repeatLimit && (pending.isEmpty() || fastFeedback)){
+                long due=pending.isEmpty()?repeatAt:Math.max(repeatAt,waitingSince+50_000_000L);
+                if(now>=due){
+                    sendArrival();
+                    receiptRepeats++;
+                    repeated++;
+                    repeatAt=now+(fastFeedback && repeated==1?60_000_000L:
+                            repeated<3?80_000_000L:repeated==3?100_000_000L:120_000_000L);
+                    due=repeatAt;
+                }
+                if(repeated<repeatLimit)wake=Math.min(wake,due);
             }
-            repairGaps(next,now,headAdvance);
+            repairGaps(next,now,headAdvance,7);
             // Do not round a repair or backup deadline up to another 20 ms poll.
             long repairAt=repairAfter[next%WINDOW]-headAdvance;
             if(repairAt>now)wake=Math.min(wake,repairAt);

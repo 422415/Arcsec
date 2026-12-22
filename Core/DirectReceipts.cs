@@ -148,12 +148,12 @@ internal sealed class DirectReceipts : IDisposable
                 {
                     var bytes = (await socket.ReceiveAsync(stop)).Buffer;
                     if (Verify(bytes) is uint id && id > 0) received(id);
-                    else if (Video is not null && bytes.Length == 37 && bytes[4] <= 1 &&
+                    else if (Video is not null && bytes.Length == 37 && bytes[4] <= (Video.PathTiming ? 3 : 1) &&
                         CryptographicOperations.FixedTimeEquals(bytes.AsSpan(5),
                             HMACSHA256.HashData(key, bytes.AsSpan(0, 5))))
                     {
                         uint arrived = BinaryPrimitives.ReadUInt32BigEndian(bytes);
-                        Video.Arrived(arrived, bytes[4] != 0);
+                        Video.Arrived(arrived, (bytes[4] & 1) != 0, (bytes[4] & 2) != 0);
                         received(arrived);
                     }
                     else if (Video is not null && bytes.Length == 40 &&
