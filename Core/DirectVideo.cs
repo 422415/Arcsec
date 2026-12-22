@@ -559,6 +559,16 @@ internal sealed class DirectVideo : IDisposable
         return ValueTask.CompletedTask;
     }
 
+    // A repeated arrival can reach us after the original recovery picture
+    // was lost. Reuse its sealed fragments and the ordinary repair limits.
+    internal void ReplayStallKey(uint id)
+    {
+        var frame = Volatile.Read(ref history[id % Window]);
+        if (id == lastIndependent && id > arrival && !failed && frame?.Number == id &&
+            !frame.Buffered && frame.Repairs.Length <= 32)
+            repairs.Writer.TryWrite((id, uint.MaxValue, Stopwatch.GetTimestamp()));
+    }
+
     internal async Task RunRepairsAsync(CancellationToken stop)
     {
         await foreach (var item in repairs.Reader.ReadAllAsync(stop))
@@ -618,7 +628,7 @@ internal sealed class DirectVideo : IDisposable
         }
         if (frame.Buffered) return;
         // -2 is the optional signed shortcut for a reliable TLS request.
-        // Only the frame writer may put the tagged response on TLS.
+        // The relay copy writer owns the tagged response on TLS.
         if (index == uint.MaxValue - 1)
         {
             RelayHint?.Invoke(id);

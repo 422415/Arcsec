@@ -360,9 +360,19 @@ public static class Session
         {
             lock (sync)
             {
-                if (id != received || id <= repeatThrough || Video is null || resumeAt != 0 ||
-                    progressAt == 0 || Stopwatch.GetElapsedTime(progressAt).TotalMilliseconds < 80 ||
+                if (id != received || Video is null || resumeAt != 0 || progressAt == 0 ||
                     !CanRefresh || currentCodec != FrameCodec.Hevc420 || Pending < 5) return;
+                double silence = Stopwatch.GetElapsedTime(progressAt).TotalMilliseconds;
+                if (silence < 80) return;
+                // The last repeat can outlive the first recovery picture. Race
+                // one paced repair without advancing ACKs or creating a new IDR.
+                if (id == stallProbeThrough && stallKeyPicture != 0 && silence >= 340 &&
+                    Stopwatch.GetElapsedTime(timestamps[stallKeyPicture % History]).TotalMilliseconds >= 80)
+                {
+                    Video.ReplayStallKey(stallKeyPicture);
+                    stallKeyPicture = 0;
+                }
+                if (id <= repeatThrough) return;
                 repeatThrough = id;
                 WakeSender(RoomExit.Refresh);
             }
@@ -628,6 +638,7 @@ public static class Session
                 refreshFor = 0;
                 lastWindowStall = lastBuffered = progressAt = 0;
                 lastWasStallKey = false;
+                stallKeyPicture = 0;
                 baselineMs = receiptMs = latestMs = null;
                 extraPictures = 0;
                 startupThrough = sent;
@@ -676,7 +687,7 @@ public static class Session
             lock (sync) writerWaitTime += Stopwatch.GetElapsedTime(start);
         }
         private int extraPictures;
-        private uint stallProbeThrough, feedbackProbeThrough, repeatThrough;
+        private uint stallProbeThrough, stallKeyPicture, feedbackProbeThrough, repeatThrough;
         private bool lastWasStallKey;
         private uint extendedThrough;
         private long progressAt;
@@ -1099,6 +1110,7 @@ public static class Session
                 uint pending = Pending;
                 timestamps[++sent % History] = began;
                 lastWasStallKey = stallKey;
+                if (stallKey) stallKeyPicture = sent;
                 return pending;
             }
         }

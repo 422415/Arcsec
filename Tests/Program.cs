@@ -64,6 +64,46 @@ using Arcsec;
     using var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
     sender.Connect((IPEndPoint)peer.Client.LocalEndPoint!);
     using var media = new DirectVideo(sender, RandomNumberGenerator.GetBytes(32));
+    using var tls = new SslStream(new MemoryStream());
+    int keys = 0;
+    var receipts = new Session.VideoReceipts(true, media) {
+        RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => keys++
+    };
+    receipts.RequestRepair(0);
+    for (uint id = 1; id <= 70; id++)
+    {
+        receipts.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency * (id <= 60 ? 60 : 333) / 1000, FrameCodec.Hevc420);
+        await media.SendAsync(new byte[12], new byte[1], 60, timeout.Token);
+        receipts.RecordSize(6000);
+        await peer.ReceiveAsync(timeout.Token);
+        if (id <= 60) { media.Arrived(id, false); receipts.Received(id, direct: true); }
+    }
+    var outage = Stopwatch.StartNew();
+    Check(!await receipts.WaitForRoomAsync(tls, 60, 4.5, null, timeout.Token) && keys == 1, "one stall IDR");
+    receipts.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420, stallKey: true);
+    await media.SendAsync(new byte[12], new byte[1], 60, timeout.Token, independent: true, hevc: true, stallKey: true);
+    var lost = (await peer.ReceiveAsync(timeout.Token)).Buffer;
+    receipts.RecordSize(media.LastPictureBytes);
+    var pump = media.RunRepairsAsync(timeout.Token);
+    media.Arrived(60, false);
+    await Task.Delay(Math.Max(90, 400 - (int)outage.ElapsedMilliseconds), timeout.Token);
+    Check(peer.Available == 0, "no duplicate while the original IDR is in flight");
+    media.Arrived(60, false);
+    var rescued = (await peer.ReceiveAsync(timeout.Token)).Buffer;
+    Check(lost.SequenceEqual(rescued) && keys == 1 &&
+        receipts.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60,
+        "after 400 ms of loss the last repeat recovers the original IDR without false credit");
+    timeout.Cancel();
+    await ObserveStopAsync(pump);
+    Console.WriteLine("PASS 400 ms outage reuses the lost HEVC recovery picture");
+}
+
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+    using var sender = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    using var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    sender.Connect((IPEndPoint)peer.Client.LocalEndPoint!);
+    using var media = new DirectVideo(sender, RandomNumberGenerator.GetBytes(32));
     media.RecoveryHint = (_, _) => { };
     byte[] last = [];
     for (int i = 0; i < 3; i++)
