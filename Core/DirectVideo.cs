@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Threading.Channels;
 
 namespace Arcsec;
 
@@ -542,6 +543,36 @@ internal sealed class DirectVideo : IDisposable
         return count;
     }
 
+    // A paced replay can span multiple frame intervals. Keep ACKs and control
+    // hints on the socket reader. Only the repair task spends fragment retries.
+    private readonly Channel<(uint Id, uint Index, long Queued)> repairs =
+        Channel.CreateBounded<(uint, uint, long)>(new BoundedChannelOptions(Window)
+        {
+            SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest
+        });
+
+    internal ValueTask HandleRequestAsync(uint id, uint index, CancellationToken stop)
+    {
+        if (index is ReturnRequest or BufferedPicture or RefreshRequest or uint.MaxValue - 1)
+            return RepairAsync(id, index, stop);
+        if (id > arrival && id <= last && (index == HandoffRepair ? suspendedAfter != 0 : !failed))
+            repairs.Writer.TryWrite((id, index, Stopwatch.GetTimestamp()));
+        return ValueTask.CompletedTask;
+    }
+
+    internal async Task RunRepairsAsync(CancellationToken stop)
+    {
+        await foreach (var item in repairs.Reader.ReadAllAsync(stop))
+        {
+            stop.ThrowIfCancellationRequested();
+            // Drop old work after a burst. RepairAsync also checks that the
+            // original picture is still outstanding on the requested route.
+            if (Stopwatch.GetElapsedTime(item.Queued).TotalMilliseconds > 80) continue;
+            try { await RepairAsync(item.Id, item.Index, stop); }
+            catch (SocketException) { } // A failed copy must not stop incoming receipts.
+        }
+    }
+
     public async ValueTask RepairAsync(uint id, uint index, CancellationToken stop)
     {
         if (index == HandoffRepair)
@@ -600,10 +631,11 @@ internal sealed class DirectVideo : IDisposable
         if (index == uint.MaxValue)
         {
             int count = Math.Min(32, frame.Repairs.Length);
-            for (int i = 0; i < count && !failed && id > arrival; i++)
+            for (int i = 0; i < count; i++)
             {
                 if (frame.Repairs[i] != 0) continue;
                 if (i != 0 && i % 4 == 0) await Task.Delay(1, stop);
+                if (failed || id <= arrival || frame.Buffered || Volatile.Read(ref history[id % Window]) != frame) break;
                 frame.Repairs[i]++;
                 await SendRepairAsync(frame.Fragment(i), stop);
             }

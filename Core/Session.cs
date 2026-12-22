@@ -236,7 +236,7 @@ public static class Session
         }
     }
 
-    private static async Task RunDuplexAsync(
+    internal static async Task RunDuplexAsync(
         Func<CancellationToken, Task> first, Func<CancellationToken, Task> second, CancellationToken stop)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);

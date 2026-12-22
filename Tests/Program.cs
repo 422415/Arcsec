@@ -11,6 +11,35 @@ using System.Threading.Channels;
 using Arcsec;
 
 {
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+    using var sender = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    using var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    sender.Connect((IPEndPoint)peer.Client.LocalEndPoint!);
+    using var media = new DirectVideo(sender, RandomNumberGenerator.GetBytes(32));
+    media.RecoveryHint = (_, _) => { };
+    byte[] last = [];
+    for (int i = 0; i < 3; i++)
+    {
+        await media.SendAsync(new byte[12], new byte[1], 60, timeout.Token);
+        last = (await peer.ReceiveAsync(timeout.Token)).Buffer;
+    }
+    // Hold back the consumer so both the cumulative and selective receipts
+    // deterministically overtake the repairs, without depending on timer speed.
+    await media.HandleRequestAsync(1, uint.MaxValue, timeout.Token);
+    await media.HandleRequestAsync(2, 0, timeout.Token);
+    media.Arrived(1, false);
+    await media.HandleRequestAsync(2, DirectVideo.BufferedPicture, timeout.Token);
+    Check(media.BufferedAfter(1) == 1, "selective receipt must run on the reader");
+    await media.HandleRequestAsync(3, 0, timeout.Token);
+    var repairs = media.RunRepairsAsync(timeout.Token);
+    Check((await peer.ReceiveAsync(timeout.Token)).Buffer.SequenceEqual(last),
+        "only the still missing picture is repaired");
+    timeout.Cancel();
+    await ObserveStopAsync(repairs);
+    Console.WriteLine("PASS UDP receipts overtake queued repairs and cancel stale copies");
+}
+
+{
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
     using var sender = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
     using var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
