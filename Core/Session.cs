@@ -921,10 +921,14 @@ public static class Session
                         // the last in-flight picture and the 32 KiB IDR reserve.
                         bool quietRepeat = received == repeatThrough && oldest >= 150;
                         int recoveryLimit = quietRepeat && targetMbps >= 7 ? 256 * 1024 : 192 * 1024;
+                        // A longer baseline RTT can fill twelve slots before the
+                        // two paced probes. Keep a full repair window in reserve.
+                        int recoveryPictures = quietRepeat
+                            ? Math.Clamp(limit + 2, 12, DirectVideo.Window - DirectVideo.RepairWindow) : 12;
                         stallProbe = !directProbe && motion && Video is not null &&
                             currentCodec == FrameCodec.Hevc420 && targetMbps >= 1 &&
                             progressAt != 0 && received >= fps && received > Math.Max(stallProbeThrough, replacedThrough) &&
-                            Pending is >= 5 and <= 12 && sent - received < DirectVideo.Window - 1 &&
+                            Pending >= 5 && Pending <= recoveryPictures && sent - received < DirectVideo.Window - 1 &&
                             outstanding + 32 * 1024 <= Math.Min(recoveryLimit, Math.Max(64 * 1024, targetMbps * 125 * 300)) &&
                             (lastRefresh == 0 || Stopwatch.GetElapsedTime(lastRefresh).TotalSeconds >= 2);
                         // Before the first new relay receipt, allow one spaced

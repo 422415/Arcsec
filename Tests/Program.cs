@@ -524,12 +524,12 @@ using Arcsec;
 
     // Picture 29130 stalled at 4.5 Mb/s with ten unacknowledged pictures.
     int stallRefreshes = 0;
-    Session.VideoReceipts StalledWindow(int feedbackMs = 40, int ageMs = 333, int pictureBytes = 6000)
+    Session.VideoReceipts StalledWindow(int feedbackMs = 40, int ageMs = 333, int pictureBytes = 6000, int pending = 10)
     {
         var window = new Session.VideoReceipts(true, direct) {
             RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => stallRefreshes++
         };
-        for (uint id = 1; id <= 70; id++)
+        for (uint id = 1; id <= 60 + pending; id++)
         {
             window.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency * (id <= 60 ? feedbackMs : ageMs) / 1000, FrameCodec.Hevc420);
             window.RecordSize(pictureBytes);
@@ -626,7 +626,8 @@ using Arcsec;
         elapsed.ElapsedMilliseconds >= 250 && reducedWindow.LastRoomExit == Session.VideoReceipts.RoomExit.Probe &&
         reducedWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 64 && stallRefreshes == 5,
         "probe a blocked low-rate HEVC window without forcing a keyframe or advancing the ACK");
-    var quietWindow = StalledWindow(feedbackMs: 110);
+    // 110 ms feedback and the last paced probe left thirteen pending on the bench.
+    var quietWindow = StalledWindow(feedbackMs: 110, pending: 13);
     quietWindow.RequestRepair(0);
     slot = quietWindow.WaitForRoomAsync(tx, 60, 4, null, timeout.Token).AsTask();
     direct.RepeatedArrival!(60);
