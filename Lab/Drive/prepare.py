@@ -1,0 +1,63 @@
+"""Prepare a private build copy of a pinned sender for paired Lab replay only."""
+import argparse
+from pathlib import Path
+import subprocess
+
+lab = Path(__file__).resolve().parents[1]
+senders = {
+    78: "2553837c8b98333b8fe6da7e28cb5fecd4a46efd",
+    79: "fa8680b467c7893f34bb9a9ce82c994ea8e70b66",
+    80: "09bbed71be74c8314d9e70a6bf5fa73e62669d5c",
+    81: "258c5db2dbe176d0fa823cbadd49f2facd50e6be",
+    82: "64f3e3c456530da85c9e2357ef5eaf06b4831ec0",
+    83: "dc4d09c350c485954893dbb2a45aa16826d24436",
+    84: "e98ab9f142bb53380aa13a540788158ed5b7cf1c",
+    85: "f059b6c3e499e6a0b28562751a69565b8d187fbf",
+}
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("base", type=int, choices=senders)
+parser.add_argument("--repo", type=Path, default=lab.parent)
+args = parser.parse_args()
+revision = senders[args.base]
+
+def git(*av):
+    return subprocess.check_output(["git", "-C", args.repo, *av]).decode()
+
+# Only sealed video, parity and repair datagrams go through the downlink.
+# Both receipt paths keep their real authentication and sequence checks.
+hooks = {
+    "DirectVideo.cs": [
+        (f"await socket.SendAsync({data}, stop);",
+         f"await DriveReplay.Current.SendAsync(socket, {data}, stop);")
+        for data in ("packet", "fragment")
+    ],
+    "DirectReceipts.cs": [
+        ("if (Verify(bytes) is uint id && id > 0) received(id);",
+         "if (Verify(bytes) is uint id && id > 0) { await DriveReplay.Current.ReceiptAsync(stop); received(id); }"),
+        ("uint arrived = BinaryPrimitives.ReadUInt32BigEndian(bytes);",
+         "await DriveReplay.Current.ReceiptAsync(stop);\n                        uint arrived = BinaryPrimitives.ReadUInt32BigEndian(bytes);"),
+    ],
+    "Session.cs": [
+        ("if (input.Kind == InputKind.RequestJpeg)",
+         "if (input.Kind is InputKind.VideoReceived or InputKind.VideoArrived or InputKind.DisplayedFrame)\n"
+         "                            await DriveReplay.Current.ReceiptAsync(stop);\n"
+         "                        if (input.Kind == InputKind.RequestJpeg)"),
+    ],
+}
+
+out = lab / "obj" / f"drive-{args.base}"
+out.mkdir(parents=True, exist_ok=True)
+names = [s for s in git("ls-tree", "--name-only", revision + ":Core").splitlines() if s.endswith(".cs")]
+if not hooks.keys() <= set(names) or set(p.name for p in out.glob("*.cs")) - set(names) - {"DriveBase.g.cs"}:
+    raise SystemExit("Unexpected sender file list")
+for name in names:
+    text = git("show", f"{revision}:Core/{name}")
+    for before, after in hooks.get(name, []):
+        if text.count(before) != 1:
+            raise SystemExit(f"Expected one hook in {name}: {before}")
+        text = text.replace(before, after)
+    (out / name).write_bytes(text.encode())
+(out / "DriveBase.g.cs").write_text(
+    f"namespace Arcsec; internal static class DriveBase {{ internal const int Number = {args.base}; }}\n",
+    encoding="ascii")
+print(f"Drive v1 sender {args.base} at {revision}")

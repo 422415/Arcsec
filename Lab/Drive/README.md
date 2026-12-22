@@ -1,0 +1,24 @@
+# Drive v1
+
+This optional motion worker runs one fixed 105-second sequence per round. The clock starts on the first encrypted UDP video packet. The remainder of the round is clear. Only the Lab worker uses this sequence. The normal station, real desktop sharing and other applications keep their usual network paths.
+
+The sequence combines selected arrival gaps and sender waits from a cellular drive. Four windows queue encrypted video and release it in order, four discard video including parity and retransmissions, and fourteen delay receipt processing. The gaps between episodes are shortened. The loss windows are deliberate stress tests. Summary logs cannot reconstruct packet loss or identify the cause of each pause. The real connection still contributes its own delay and loss. The relay stays available for recovery.
+
+## Build and check
+
+From the checkout root with Python 3 and the Lab prerequisites, prepare the sender from local Git history. The generated files live in the ignored Lab/obj directory. Use the same sender number in both commands.
+
+```powershell
+python -B Lab/Drive/prepare.py 78
+dotnet publish Lab/Night.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DriveBase=78 -o Lab/bin/drive-78
+$check = Start-Process -FilePath Lab/bin/drive-78/ArcsecNight.exe -ArgumentList '--drive-check' -WindowStyle Hidden -Wait -PassThru
+if ($check.ExitCode) { throw 'Drive check failed' }
+```
+
+Worker 86 uses sender 78. Change 78 to 79 throughout for worker 87 and the earlier HEVC recovery trial. Both use the same view-only motion library as the Lab. The self-check sends encrypted dummy data over loopback and skips the clean intervals. It does not launch a station or measure Android rendering.
+
+## Compare
+
+Use a staged worker in an opted-in paired session. Keep the Android renderer, profile, display rate and automatic quality consistent across the Windows pair. Hold the Windows worker fixed for renderer comparisons.
+
+Match each completed report to the same round's `.host` and `.drive` files. In the latter, each bit from low to high records activity in one scheduled window. A full pass has `mask=3FFFFF/3FFFFF`, at least 105000 ms, no overflow and equal queued and released counts. Keep interrupted and partial results separate. Compare recovery after the imposed pauses, rendered FPS, gap counts per minute and receipt-to-Surface latency. Validate promising results on the ordinary network before promotion.

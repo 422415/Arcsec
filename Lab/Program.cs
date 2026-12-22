@@ -24,6 +24,14 @@ internal static class Program
     {
         bool local = args is ["--loopback"];
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+#if DRIVE_REPLAY
+        if (args is ["--drive-check"])
+        {
+            try { DriveReplay.CheckAsync().GetAwaiter().GetResult(); }
+            catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; }
+            return;
+        }
+#endif
         if (args is ["--motion-round",var value] && int.TryParse(value,out int port) && port is >1023 and <=65535)
         {
             try
@@ -39,6 +47,9 @@ internal static class Program
                 Share(video,invitation,CancellationToken.None).GetAwaiter().GetResult();
             }
             catch (Exception e) { TraceEvent("Video closed "+e.GetType().Name); }
+#if DRIVE_REPLAY
+            finally { DriveReplay.Current.Record(); }
+#endif
             return;
         }
         if (args is ["--station"] or ["--station-check"] || (args.Length == 0 && !File.Exists("one-session.request") && File.Exists("arcsec_lab.dll")))
@@ -375,6 +386,10 @@ internal static class Program
             waitForFrame:pacing is null ? null : pacing.WaitAsync,
             waitForSource:_ => new(capture.WaitForSource()),setHevc420:capture.SetHevc420,
             confirmUnchanged:capture.ConfirmUnchanged,stillText:capture.StillText,internet:true,
-            requestKeyFrame:capture.RequestKeyFrame,stageLatest:capture.StageLatest,trialShortRefresh:true);
+            requestKeyFrame:capture.RequestKeyFrame,stageLatest:capture.StageLatest
+#if !BEFORE_REFRESH_TRIAL
+            ,trialShortRefresh:true
+#endif
+            );
     }
 }
