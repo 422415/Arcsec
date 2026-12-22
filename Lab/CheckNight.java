@@ -6,6 +6,33 @@ import java.util.*;
 import javax.net.ssl.*;
 
 public class CheckNight {
+    static void checkRenderTiming(){
+        Diagnostics log=new Diagnostics();
+        long first=System.nanoTime()/1000*1000;
+        byte[] fields=new byte[28];
+        log.pathTiming(first,1,true,false,fields,100,true,first);
+        log.received(first,fields,null,false);
+        log.rendered(first/1000,first+8_000_000L,8_333_333L);
+        long late=first+100_000_000L;
+        fields[4]=4;fields[5]=76; // 110 ms send gap on the skipped picture
+        log.pathTiming(late,2,true,false,fields,0,true,late);
+        log.received(late,fields,null,false);
+        log.completed(late,false,FramePacer.NO_SLOT,2);
+        fields[4]=0;
+        long next=late+20_000_000L;
+        log.pathTiming(next,3,true,false,fields,100,true,first+15_000_000L);
+        log.rendered(next/1000,next+8_000_000L,8_333_333L);
+        String report=log.report();
+        if(!report.contains("Receipt to Surface render p50 / p95 ms 8 / 8 ") ||
+           !report.contains("UDP complete to Surface p50 / p95 / max ms 8 / 113 / 113.0, matched 2 ") ||
+           !report.contains("UDP 100.0 120.00 ") || !report.contains(" 110.0 1\n") ||
+           !report.contains("excess beyond 100 ms total 20.0 ms"))throw new AssertionError(report);
+        log.rendered(next/1000+50_000,next+57_999_998L,8_333_333L);
+        log.rendered(next/1000+150_000,next+157_999_994L,8_333_333L);
+        if(!log.report().contains("gaps >=45.8 / >=95.8 ms 3 / 2,") ||
+           !log.report().contains("gaps >=50 / >=100 ms 2 / 1,"))throw new AssertionError("Refresh rounding");
+        System.out.println("PASS skipped head, in-order wait, Surface gap excess and 120 Hz rounding");
+    }
     static void checkRendererSetup()throws IOException{
         var other=new RendererInstall.Installation(590,false);
         if(!other.needsSetup() || !new RendererInstall.Installation(589,false).needsSetup())
@@ -131,6 +158,7 @@ public class CheckNight {
         }
         checkRendererSetup();
         checkHeat();
+        checkRenderTiming();
         String sample="HEVC 4:2:0 1920x1080\n+900.01s  Timed round complete\n"+
             "MediaCodec Surface callbacks 53555, 59.62 fps, last display 60.0 Hz, gaps >=50 / >=100 ms 430 / 20, max 270.8 ms\n"+
             "Receipt to Surface render p50 / p95 ms 10 / 15 (callbacks may be delayed or missing)\n"+
@@ -143,7 +171,7 @@ public class CheckNight {
         NightLink link=new NightLink(pair[1]);
         link.feedback=true;
         String prev="";
-        for(int round=0;round<=7;round++){
+        for(int round=0;round<=10;round++){
             String result="";
             for(int wait=0;wait<6;wait++){
                 try{
@@ -180,14 +208,26 @@ public class CheckNight {
                             throw new AssertionError("Missing reviewer note");
                         System.out.println("PASS reviewed profile and explanation at requested boundary");
                         result=link.exchange(endpoint,round,true,"",0,false,520);
-                    }else result=link.exchange(endpoint,round,round<7,round==0?"":"Log "+round);
+                    }else if(round>=7 && round<=9){
+                        String report=sample.replace("60.0 Hz","120.0 Hz").replace("53555 / 0 / 0","0 / 53555 / 0")
+                                .replace("59.62",round==7?"58.40":"58.30");
+                        if(round==8)report=report.replace("Timed round","Early sample").replace("53555","7155")
+                                .replace("900.01","122.73").replace("430 / 20","57 / 3");
+                        result=link.exchange(endpoint,round,true,report,0,false,round==7?520:530);
+                        if(round==7){
+                            if(link.nextProfile!=530)throw new AssertionError("Missing backup trial");
+                            result=link.exchange(endpoint,round,true,"",0,false,530);
+                        }else if(link.nextProfile!=0 || !link.why.contains(round==8?"one more":"two comparable"))
+                            throw new AssertionError("Discarded a comparable trial below 59 fps: "+link.why);
+                        if(round==9)System.out.println("PASS below-target jitter and weighted early and timed samples");
+                    }else result=link.exchange(endpoint,round,round<10,round==0?"":"Log "+round);
                     break;
                 }catch(IOException e){if(wait==5)throw e;Thread.sleep(250);}
             }
-            if(round==7){
+            if(round==10){
                 if(!link.saved || !result.equals("DONE"))throw new AssertionError("No final confirmation");
                 if(!Files.readString(dir.resolve("reports/001.txt")).equals("Arcsec-Renderer=520\nThermal pause at 61 s")
-                        || !Files.readString(dir.resolve("reports/007.txt")).equals("Log 7"))throw new AssertionError("Logs");
+                        || !Files.readString(dir.resolve("reports/010.txt")).equals("Log 10"))throw new AssertionError("Logs");
                 System.out.println("PASS authenticated reports and shutdown");break;
             }
             String[] video=result.split("#");

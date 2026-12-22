@@ -15,6 +15,13 @@ final class Diagnostics {
     private long scheduledHold, maxHold;
     private int paced;
     private final int[] renderMs=new int[501];
+    private final int[] completeMs=new int[501];
+    // Retain only timing data, including pictures skipped before the next callback.
+    private final long[] pathPts=new long[64],assembled=new long[64];
+    private final double[] sendMs=new double[64];
+    private final boolean[] independent=new boolean[64];
+    private int records,matched,near50,near100,keys,delayedRefresh;
+    private long excessNs,worstComplete;
     private int renders,renderStalls,renderLongStalls,at60,at120;
     private long firstRender,lastRender,lastPts,renderGap,refresh;
     private int udpPictures,repairRounds,recovered,receiptRepeats,gaps50,gaps100;
@@ -59,6 +66,8 @@ final class Diagnostics {
     private final ArrayList<Gap> pathGaps=new ArrayList<>(RECENT+WORST+1);
     private int gapsWithPulse,gapsWithoutPulse,gapsUnknown,sharedGaps;
     private static final class Gap {
+        double maxSend=-1;
+        int endsWithKey=-1;
         int id,keyBytes,skips;
         boolean relay,direct;
         byte[] host;
@@ -148,7 +157,13 @@ final class Diagnostics {
         return true;
     }
 
-    synchronized void pathTiming(long now,int id,boolean direct,boolean relay,byte[] timing,int keyBytes,boolean delivery){
+    synchronized void pathTiming(long now,int id,boolean direct,boolean relay,byte[] timing,int keyBytes,boolean delivery,long completed){
+        int slot=records++%pathPts.length;
+        pathPts[slot]=now/1000;
+        assembled[slot]=completed;
+        sendMs[slot]=ms(timing,4);
+        independent[slot]=keyBytes>0;
+        if(keyBytes>0)keys++;
         var h=handoffs.peekLast();
         if(h!=null && !h.ended){
             // The host marks only independent pictures with codec configuration.
@@ -200,7 +215,7 @@ final class Diagnostics {
         if(pathGaps.isEmpty())return;
         out.append("Worst 6 earlier and last 16 stalls or route changes (ms, skips in next 12 pictures)\n")
            .append("Room includes ACK-ended waits and wake delay. Staging overlaps room. Writer gate can overlap queue, switch or previous write.\n")
-           .append("#frame sec video gap render probe age after udpRTT send room copy switch queued prevWrite keyBytes skips capture encode fps Mbps pending prevAck ackWait wake stage gate lastWake\n");
+           .append("#frame sec video gap render probe age after udpRTT send room copy switch queued prevWrite keyBytes skips capture encode fps Mbps pending prevAck ackWait wake stage gate lastWake maxSendToRender endsWithKey\n");
         for(Gap g:pathGaps){
             out.append(String.format(Locale.US,
                 "#%d %.3f %s %.1f %s %s %s %s %s %.1f %.1f %.1f %.1f %.1f %.1f %d %d %.1f %.1f %d %.2f %d %d",
@@ -211,6 +226,8 @@ final class Diagnostics {
             if(g.host.length==28)out.append(String.format(Locale.US," %.1f %.1f %.1f %.1f %s",
                 ms(g.host,20),ms(g.host,22),ms(g.host,24),ms(g.host,26),ROOM_EXIT[(g.host[10]&255)>>>5]));
             else out.append(" - - - - -");
+            if(g.maxSend<0)out.append(" - -");
+            else out.append(String.format(Locale.US," %.1f %d",g.maxSend,g.endsWithKey));
             out.append('\n');
         }
     }
@@ -279,7 +296,10 @@ final class Diagnostics {
                 t.gap=now-lastReceive;
                 t.outside=t.started-lastReceive;
                 if(t.gap>=50_000_000L)gaps50++;
-                if(t.gap>=100_000_000L)gaps100++;
+                if(t.gap>=100_000_000L){
+                    gaps100++;
+                    if(t.refreshDelayed)delayedRefresh++;
+                }
                 int i=0;
                 while(i<slow.size() && slow.get(i).gap>=t.gap)i++;
                 if(i<6){
@@ -349,12 +369,40 @@ final class Diagnostics {
             for(Handoff item:handoffs)
                 if(item.key!=0 && item.keyPts==ptsUs)item.keyRender=ns-item.traffic;
         }
+        double longest=-1;
+        int key=-1;
+        for(int i=records-1;i>=Math.max(0,records-pathPts.length);i--){
+            int slot=i%pathPts.length;
+            long pts=pathPts[slot];
+            if(pts<=lastPts)break;
+            if(pts>ptsUs)continue;
+            longest=Math.max(longest,sendMs[slot]);
+            if(pts==ptsUs && key<0){
+                key=independent[slot]?1:0;
+                if(assembled[slot]!=0 && assembled[slot]<=ns){
+                    long latency=ns-assembled[slot];
+                    completeMs[(int)Math.min(500,(latency+500_000L)/1_000_000L)]++;
+                    worstComplete=Math.max(worstComplete,latency);
+                    matched++;
+                }
+            }
+        }
         if(renders==0)firstRender=ns;
         else{
             long gap=ns-lastRender;
-            if(gap>=50_000_000L)for(Gap g:pathGaps)if(g.arrived/1000==ptsUs)g.render=gap;
+            if(gap>=45_800_000L){
+                near50++;
+                for(Gap g:pathGaps)if(g.arrived/1000>lastPts && g.arrived/1000<=ptsUs){
+                    g.render=gap;
+                    if(key>=0){g.maxSend=longest;g.endsWithKey=key;}
+                }
+            }
+            if(gap>=95_800_000L)near100++;
             if(gap>=50_000_000L)renderStalls++;
-            if(gap>=100_000_000L)renderLongStalls++;
+            if(gap>=100_000_000L){
+                renderLongStalls++;
+                excessNs+=gap-100_000_000L;
+            }
             renderGap=Math.max(renderGap,gap);
         }
         renders++;
@@ -387,10 +435,14 @@ final class Diagnostics {
     }
 
     private String renderPercentile(int percent){
+        return percentile(renderMs,renders,percent);
+    }
+
+    private static String percentile(int[] histogram,int samples,int percent){
         int count=0;
         for(int ms=0;ms<500;ms++){
-            count+=renderMs[ms];
-            if(count*100>=renders*percent)return Integer.toString(ms);
+            count+=histogram[ms];
+            if(count*100>=samples*percent)return Integer.toString(ms);
         }
         return "500+";
     }
@@ -493,6 +545,13 @@ final class Diagnostics {
             1e9/refresh,renderStalls,renderLongStalls,renderGap*1e-6,renderPercentile(50),renderPercentile(95)));
         if(renders>0)out.append("Callbacks by reported display rate (60 / 120 / other Hz) ")
             .append(at60).append(" / ").append(at120).append(" / ").append(renders-at60-at120).append('\n');
+        if(renders>1)out.append(String.format(Locale.US,
+                "Surface gaps >=45.8 / >=95.8 ms %d / %d, excess beyond 100 ms total %.1f ms, %.1f ms/min\n",
+                near50,near100,excessNs*1e-6,60_000.0*excessNs/(lastRender-firstRender)));
+        if(matched>0)out.append(String.format(Locale.US,
+                "UDP complete to Surface p50 / p95 / max ms %s / %s / %.1f, matched %d callbacks\n",
+                percentile(completeMs,matched,50),percentile(completeMs,matched,95),worstComplete*1e-6,matched));
+        if(records>0)out.append("Independent pictures received ").append(keys).append('\n');
         if(hasTimings){
             out.append("Host at longest receive gap in each interval (ms)\n");
             out.append("#frame sendGap capture encode prevWrite capFPS targetMbps prevPending prevAck\n");
@@ -527,6 +586,7 @@ final class Diagnostics {
                 .append(aheadRequests).append(" / ").append(aheadReady).append('\n');
             out.append("UDP bytes ").append(datagramBytes).append(" including parity ").append(parityBytes)
                 .append(", receive gaps >=50 / >=100 ms ").append(gaps50).append(" / ").append(gaps100).append('\n');
+            out.append("UDP gaps >=100 ms with refresh delayed by cooldown ").append(delayedRefresh).append('/').append(gaps100).append('\n');
             out.append("Kernel timestamps ").append(stamped).append('/').append(datagrams)
                 .append(" datagrams, - = unavailable, age approximate\n");
             out.append("Longest UDP receive gaps (ms, first relative to read start)\n")

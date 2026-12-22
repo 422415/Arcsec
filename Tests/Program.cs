@@ -504,6 +504,19 @@ using Arcsec;
         elapsed.ElapsedMilliseconds >= 250 && reducedWindow.LastRoomExit == Session.VideoReceipts.RoomExit.Probe &&
         reducedWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 64 && stallRefreshes == 5,
         "probe a blocked low-rate HEVC window without forcing a keyframe or advancing the ACK");
+    var quietWindow = StalledWindow(feedbackMs: 110);
+    quietWindow.RequestRepair(0);
+    slot = quietWindow.WaitForRoomAsync(tx, 60, 4, null, timeout.Token).AsTask();
+    direct.RepeatedArrival!(60);
+    await Task.Delay(90, timeout.Token);
+    quietWindow.Received(60, true);
+    direct.RepeatedArrival(59);
+    Check(!slot.IsCompleted, "early, stale and decoder duplicates do not open a quiet window");
+    direct.RepeatedArrival(60);
+    Check(!await slot.WaitAsync(TimeSpan.FromMilliseconds(75)) && stallRefreshes == 6 &&
+        quietWindow.LastRoomExit == Session.VideoReceipts.RoomExit.StallProbe &&
+        quietWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60 &&
+        !quietWindow.RecentProgress, "a late arrival repeat spends only the reserved IDR, without advancing feedback");
     Console.WriteLine("PASS adaptive HEVC recovery and send-window wake reasons at 4.5 Mb/s");
 
     var group = new Session.VideoReceipts(true, direct) {

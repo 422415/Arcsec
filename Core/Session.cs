@@ -347,7 +347,22 @@ public static class Session
         {
             path.RelayHint = HintRepair;
             path.RecoveryHint = RecoveryProgress;
+            path.RepeatedArrival = RepeatAfterSilence;
             path.ReturnHint = RequestEarlyReturn;
+        }
+
+        // Only the authenticated arrival packet repeats during a quiet read.
+        // A decoder receipt or TLS copy of the same number is not this hint.
+        private void RepeatAfterSilence(uint id)
+        {
+            lock (sync)
+            {
+                if (id != received || id <= repeatThrough || Video is null || resumeAt != 0 ||
+                    progressAt == 0 || Stopwatch.GetElapsedTime(progressAt).TotalMilliseconds < 80 ||
+                    !CanRefresh || currentCodec != FrameCodec.Hevc420 || Pending < 5) return;
+                repeatThrough = id;
+                WakeSender(RoomExit.Refresh);
+            }
         }
 
         // A signed request can wake a full relay window before the first
@@ -592,7 +607,7 @@ public static class Session
             WriterWaitTime += Stopwatch.GetElapsedTime(start);
         }
         private int extraPictures;
-        private uint stallProbeThrough, feedbackProbeThrough;
+        private uint stallProbeThrough, feedbackProbeThrough, repeatThrough;
         private bool lastWasStallKey;
         private uint extendedThrough;
         private long progressAt;
@@ -863,7 +878,9 @@ public static class Session
                                 // and one frame. Keep the longer allowance for a
                                 // thin link or a queue that was already growing.
                                 interval = 200;
-                                if (resumed) interval = 0;
+                                // A repeated arrival can shorten only this already
+                                // budgeted IDR. It grants no credit or fresh RTT.
+                                if (resumed || (received == repeatThrough && oldest >= 150)) interval = 0;
                                 else if (healthyBeforeGap && targetMbps >= 2)
                                 {
                                     interval = Math.Clamp((int)Math.Ceiling(2 * feedback + 1000.0 / fps), 110, 200);

@@ -823,7 +823,8 @@ final class LanSession implements Closeable {
             }
             send(ARRIVED,number);
         }
-        if(extended)log.pathTiming(picture.arrived,number,picture.udp,onRelay || path==null,picture.timing,key?size:0,delivery);
+        if(extended)log.pathTiming(picture.arrived,number,picture.udp,onRelay || path==null,picture.timing,key?size:0,delivery,
+                picture.udp?path.timing.completed:0);
         log.received(picture.arrived,timing?picture.timing:null,path,picture.udp);
         if(tryDirectVideo && path==null)retryDirect();
         // A normal relay record follows all cached references. Any new

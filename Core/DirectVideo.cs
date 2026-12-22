@@ -24,6 +24,7 @@ internal sealed class DirectVideo : IDisposable
     internal bool TakeSharedPause() => Interlocked.Exchange(ref sharedPause, 0) != 0;
     public volatile Action<uint>? RelayHint;
     public volatile Action<uint, bool>? RecoveryHint;
+    public volatile Action<uint>? RepeatedArrival;
     public volatile Action<uint>? ReturnHint;
     internal const uint RefreshRequest = uint.MaxValue - 2, BufferedPicture = uint.MaxValue - 3;
     internal const uint ReturnRequest = uint.MaxValue - 4;
@@ -477,7 +478,12 @@ internal sealed class DirectVideo : IDisposable
 
     internal void Arrived(uint id, bool loss, bool shared = false)
     {
-        if (id <= arrival || id > last || failed) return;
+        if (id == 0 || id < arrival || id > last || failed) return;
+        if (id == arrival)
+        {
+            RepeatedArrival?.Invoke(id);
+            return;
+        }
         if (shared) Interlocked.Exchange(ref sharedPause, 1);
         if (loss) protectThrough = (uint)Math.Min(uint.MaxValue, (long)last + 120);
         arrival = id;

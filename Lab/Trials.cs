@@ -5,11 +5,18 @@ using System.Text.RegularExpressions;
 internal sealed class Trials
 {
     internal string Reason { get; private set; } = "";
-    sealed record Sample(double Fps, double Short, double Long, int P95, int Hz, int Requests, int Used)
+    sealed record Sample(double Fps, double Short, double Long, int P95, int Hz, int Requests, int Used, double Minutes)
     {
         public bool WorseThan(Sample before) =>
-            Fps < Math.Min(59, before.Fps) || Fps < before.Fps - .5 || P95 > before.P95 + 2 ||
+            (before.Fps >= 59 && Fps < 59) || Fps < before.Fps - .5 || P95 > before.P95 + 2 ||
             Long > before.Long * 1.25 + .2 || Short > before.Short * 1.25 + .67;
+
+        public Sample Combine(Sample other)
+        {
+            double mean(double a, double b) => (a * Minutes + b * other.Minutes) / (Minutes + other.Minutes);
+            return new(mean(Fps,other.Fps),mean(Short,other.Short),mean(Long,other.Long),
+                Math.Max(P95,other.P95),Hz,Requests+other.Requests,Used+other.Used,Minutes+other.Minutes);
+        }
     }
 
     static Sample? Read(string report)
@@ -30,10 +37,10 @@ internal sealed class Trials
         if (fps <= 0 || hz==0 || frames / fps < 60) return null;
         double minutes=(frames-1)/fps/60;
         return new(fps, Number(surface,3)/minutes, Number(surface,4)/minutes, Number(latency,1),
-            hz, Number(copies,1), Number(copies,2));
+            hz, Number(copies,1), Number(copies,2), minutes);
     }
 
-    Sample? before;
+    Sample? before, firstTrial;
     int lastRound, offered, expected;
     string? previousBuild;
 
@@ -50,8 +57,32 @@ internal sealed class Trials
             log($"Round {round} {kind} {installed} held, no complete HEVC sample");
             return 0;
         }
-        bool worse = before != null && installed == expected && previousBuild==build &&
-            current.Hz == before.Hz && current.WorseThan(before);
+        bool worse = false, accepted = false;
+        if (before != null)
+        {
+            if (installed == expected && previousBuild == build)
+            {
+                if (current.Hz != before.Hz)
+                {
+                    Reason=$"Hold until another {before.Hz} Hz sample is available.";
+                    return 0;
+                }
+                // Keep the latency guard immediate. Pool early and timed samples
+                // by duration so one noisy short round cannot decide a trial.
+                if (firstTrial == null && current.P95 <= before.P95 + 2)
+                {
+                    firstTrial=current;
+                    Reason=$"Checking {kind} {installed} for one more comparable round.";
+                    log(Reason);
+                    return 0;
+                }
+                if (firstTrial != null) current=firstTrial.Combine(current);
+                worse=current.WorseThan(before);
+                accepted=!worse;
+            }
+            // Retire the comparison after a decision or a different build.
+            before=firstTrial=null;
+        }
         bool pace = current.Hz==60 && (current.P95 > 15 || current.Fps < 59 || current.Long >= 1);
         // Android needs a higher version even to restore the previous behavior.
         offered = installed switch {
@@ -68,6 +99,7 @@ internal sealed class Trials
             540 or 550 => "Return pacing delay faster after stable arrivals at 60 Hz.",
             560 => "Trial regressed. Restore original pacing and keep spaced backups.",
             570 => "Trial regressed. Restore original pacing and backup timing.",
+            _ when accepted => "Keep settings after two comparable rounds.",
             _ => "Keep current settings."
         };
         Reason = FormattableString.Invariant($"{current.Fps:F2} fps, p95 {current.P95} ms, {current.Long:F1} long gaps/min. ")+Reason;

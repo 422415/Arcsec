@@ -61,7 +61,8 @@ final class DirectVideo implements Closeable {
     static final class Timing {
         final long started=System.nanoTime();
         int frame,parts,ahead,requests,recovered;
-        boolean fromRelay;
+        boolean fromRelay,refreshDelayed;
+        long completed;
         long gap,outside,wait,process,first,assembly,fragmentGap,queued;
         long kernelGap=-1,kernelAtWait=-1,kernelAge=-1,kernelGapEnd;
     }
@@ -785,6 +786,7 @@ final class DirectVideo implements Closeable {
         recovered+=picture.recovered;
         timing.first=picture.firstFragment-timing.started;
         timing.assembly=picture.complete-picture.firstFragment;
+        timing.completed=picture.complete;
         timing.fragmentGap=picture.maxGap;
         timing.queued=System.nanoTime()-picture.complete;
         moving=lastComplete!=0 && picture.complete-lastComplete<80_000_000L;
@@ -1018,14 +1020,18 @@ final class DirectVideo implements Closeable {
                     }
                     // Reevaluate when the fourth successor arrives. Leave some
                     // margin above the host's 500 ms severe-stall rate limit.
+                    long due=refreshAt;
                     if(lastRefresh!=0)refreshAt=Math.max(refreshAt,lastRefresh+(held>=4?600_000_000L:2_000_000_000L));
-                    if(now<refreshAt)wake=Math.min(wake,refreshAt);
                     // A late burst of complete pictures can prove that UDP
                     // has recovered while the relay is still silent. Allow
                     // one refresh inside the existing progress deadline.
-                    else if(!late || (moving && lastProgress!=0 && now-lastProgress<=60_000_000L &&
+                    boolean eligible=now>=due && (!late || (moving && lastProgress!=0 && now-lastProgress<=60_000_000L &&
                             waiting+refreshBudget()<=800_000_000L && probes!=null &&
-                            probes.relayQuiet(timing.started,now))){
+                            probes.relayQuiet(timing.started,now)));
+                    if(now<refreshAt){
+                        if(eligible)timing.refreshDelayed=true;
+                        wake=Math.min(wake,refreshAt);
+                    }else if(eligible){
                         request(next,REFRESH_REQUEST);
                         lastRefresh=now;
                         askedRefresh=true;
