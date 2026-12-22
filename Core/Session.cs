@@ -89,7 +89,8 @@ public static class Session
         Func<CancellationToken, ValueTask<bool>>? waitForSource = null, Action<bool>? setHevc444 = null,
         Func<bool>? confirmUnchanged = null, Func<Task<ReadOnlyMemory<byte>>>? stillText = null,
         Action? allowLargeHevc444 = null, NearbyPairing? nearby = null, Action<bool>? setHevc420 = null,
-        bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null)
+        bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null,
+        bool trialShortRefresh = false)
     {
         bool internetInvite = invitation is { IsInternet: true };
         if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
@@ -204,7 +205,9 @@ public static class Session
             int viewerDrawsPointer = 0;
             using var direct = directRequested ? await DirectReceipts.OpenAsync(tls, directVideo, stop) : null;
             using var retry = directVideo && direct is null ? new DirectRetry() : null;
-            var receipts = new VideoReceipts(internet, direct?.Video) { Retry = retry, RequestKeyFrame = requestKeyFrame, StageLatest = stageLatest };
+            var receipts = new VideoReceipts(internet, direct?.Video) {
+                Retry = retry, RequestKeyFrame = requestKeyFrame, StageLatest = stageLatest, TrialShortRefresh = trialShortRefresh
+            };
             async Task Receive(CancellationToken token)
             {
                 using var lifetime = direct is not null || retry is not null ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
@@ -270,13 +273,14 @@ public static class Session
         public DirectVideo? Video { get; private set; } = video;
         public DirectRetry? Retry { get; init; }
         public Action? RequestKeyFrame { get; init; }
+        public bool TrialShortRefresh { get; init; }
         public Action? StageLatest { get; init; }
         private DirectVideo? suspended;
         private uint resumeAt, firstRelay, relayCache;
         private bool earlyReturn;
         private uint repairAt, lastRepair, hintedRepair;
         private uint refreshFor;
-        private long lastRefresh, lastWindowStall, lastBuffered;
+        private long lastRefresh, priorRefresh, oldestRefresh, lastWindowStall, lastBuffered;
         public volatile bool RelayRepairEnabled;
         public volatile bool RelayWindowEnabled;
         public volatile bool RelayRefreshEnabled;
@@ -393,6 +397,15 @@ public static class Session
             }
         }
 
+        // Count every forced restart against the Lab's shorter request spacing.
+        // Route changes still take precedence over optional direct refreshes.
+        private void MarkRefresh()
+        {
+            oldestRefresh = priorRefresh;
+            priorRefresh = lastRefresh;
+            lastRefresh = Stopwatch.GetTimestamp();
+        }
+
         private void RecoveryProgress(uint id, bool refresh)
         {
             lock (sync)
@@ -401,8 +414,15 @@ public static class Session
                 if (refresh)
                 {
                     if (RequestKeyFrame is null || currentCodec is not (FrameCodec.H264 or FrameCodec.Hevc420) ||
-                        refreshFor != 0 || !Video.NeedsRefresh(id, lastRefresh == 0 ? double.PositiveInfinity :
-                            Stopwatch.GetElapsedTime(lastRefresh).TotalMilliseconds)) return;
+                        refreshFor != 0) return;
+                    double since = lastRefresh == 0 ? double.PositiveInfinity : Stopwatch.GetElapsedTime(lastRefresh).TotalMilliseconds;
+                    if (TrialShortRefresh && currentCodec == FrameCodec.Hevc420)
+                    {
+                        // The phone also waits one RTT plus 80 ms, capped at 160 ms.
+                        if (since < 80 || (oldestRefresh != 0 && Stopwatch.GetElapsedTime(oldestRefresh).TotalSeconds < 2) ||
+                            !Video.NeedsRefresh(id)) return;
+                    }
+                    else if (!Video.NeedsRefresh(id, since)) return;
                     refreshFor = id;
                 }
                 else lastBuffered = Stopwatch.GetTimestamp();
@@ -430,7 +450,7 @@ public static class Session
                     (resumeMotion || (drainWaitMs >= 160 && drainingBatch && RecentProgress)) &&
                     (lastRefresh == 0 || Stopwatch.GetElapsedTime(lastRefresh).TotalSeconds >= 2);
                 if (!restart && (missing <= received || !Video.NeedsRefresh(missing))) return;
-                lastRefresh = Stopwatch.GetTimestamp();
+                MarkRefresh();
             }
             RequestKeyFrame();
         }
@@ -596,7 +616,7 @@ public static class Session
                     // preceding the UDP marker. Keep the predictive chain.
                     return null;
                 }
-                lastRefresh = Stopwatch.GetTimestamp();
+                MarkRefresh();
             }
             RequestKeyFrame!();
             return capture();
@@ -1045,7 +1065,7 @@ public static class Session
                         if (stallProbe)
                         {
                             stallProbeThrough = received;
-                            lastRefresh = Stopwatch.GetTimestamp();
+                            MarkRefresh();
                         }
                     }
                     if (stallProbe) RequestKeyFrame!();

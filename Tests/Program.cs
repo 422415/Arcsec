@@ -128,7 +128,7 @@ using Arcsec;
 }
 
 {
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(7));
     using var sender = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
     using var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
     sender.Connect((IPEndPoint)peer.Client.LocalEndPoint!);
@@ -343,6 +343,24 @@ using Arcsec;
         window.AckWaitTime + window.WakeTime <= window.RoomTime, "measure time blocked until cumulative feedback");
     Console.WriteLine($"ACK stall: room {window.RoomTime.TotalMilliseconds:F1} ms, ACK {window.AckWaitTime.TotalMilliseconds:F1} ms, wake {window.WakeTime.TotalMilliseconds:F1} ms");
     Console.WriteLine("PASS two spaced probes after delayed cumulative feedback");
+
+    // Reuse the retained hole at #1 with four complete pictures behind it.
+    int quickRefreshes = 0;
+    var quick = new Session.VideoReceipts(true, blocked) {
+        RelayWindowEnabled = true, TrialShortRefresh = true, RequestKeyFrame = () => quickRefreshes++
+    };
+    quick.RequestRepair(0);
+    for (int i = 0; i < 8; ++i) quick.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+    for (int i = 0; i < 4; ++i)
+    {
+        if (i != 0) await Task.Delay(90, timeout.Token);
+        await blocked.RepairAsync(1, DirectVideo.RefreshRequest, timeout.Token);
+        quick.RefreshIfBlocked();
+        await blocked.RepairAsync(1, DirectVideo.RefreshRequest, timeout.Token);
+        quick.RefreshIfBlocked();
+        Check(quickRefreshes == Math.Min(3, i + 1), "bound short HEVC refreshes to three per two seconds without duplicates");
+    }
+    Console.WriteLine("PASS short HEVC refresh spacing and rolling cap");
 
     using var direct = new DirectVideo(new UdpClient(), RandomNumberGenerator.GetBytes(32));
     using (var pulses = new MemoryStream())

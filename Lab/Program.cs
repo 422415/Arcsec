@@ -375,6 +375,6 @@ internal static class Program
             waitForFrame:pacing is null ? null : pacing.WaitAsync,
             waitForSource:_ => new(capture.WaitForSource()),setHevc420:capture.SetHevc420,
             confirmUnchanged:capture.ConfirmUnchanged,stillText:capture.StillText,internet:true,
-            requestKeyFrame:capture.RequestKeyFrame,stageLatest:capture.StageLatest);
+            requestKeyFrame:capture.RequestKeyFrame,stageLatest:capture.StageLatest,trialShortRefresh:true);
     }
 }
