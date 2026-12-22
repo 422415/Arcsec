@@ -37,7 +37,7 @@ final class DirectVideo implements Closeable {
     int wholeRequests,copyRequests,copyWins,copyDeferrals,aheadRequests,aheadReady;
     int selective,refreshRequests,restarts,abandoned,reused,handoffWins;
     private int restartAt;
-    private long lastRefresh;
+    private long lastRefresh,priorRefresh,oldestRefresh;
     private long framePeriod,roundTrip;
     private int socketTimeout=20;
     private long lastComplete, silenceDeadline;
@@ -772,6 +772,19 @@ final class DirectVideo implements Closeable {
         return Math.min(160_000_000L,roundTrip+80_000_000L);
     }
 
+    void recordRefresh(long now){
+        oldestRefresh=priorRefresh;
+        priorRefresh=lastRefresh;
+        lastRefresh=now;
+    }
+
+    long refreshAllowedAt(int held,boolean trial){
+        if(lastRefresh==0)return 0;
+        if(!trial || !hevc)return lastRefresh+(held>=4?600_000_000L:2_000_000_000L);
+        long due=lastRefresh+refreshBudget();
+        return oldestRefresh==0?due:Math.max(due,oldestRefresh+2_000_000_000L);
+    }
+
     // Leave time for the request and the paced IDR to arrive.
     boolean refreshFits(long waited){
         return framePeriod==0 || framePeriod>20_000_000L || roundTrip==0 ||
@@ -1023,10 +1036,10 @@ final class DirectVideo implements Closeable {
                         refreshAt=Math.min(timing.started+(held>=4?90_000_000L:150_000_000L),
                                 Math.max(refreshAt,confirmedAt+allowance));
                     }
-                    // Reevaluate when the fourth successor arrives. Leave some
-                    // margin above the host's 500 ms severe-stall rate limit.
+                    // Reevaluate when the fourth successor arrives. Count only
+                    // an otherwise eligible request as delayed by the cooldown.
                     long due=refreshAt;
-                    if(lastRefresh!=0)refreshAt=Math.max(refreshAt,lastRefresh+(held>=4?600_000_000L:2_000_000_000L));
+                    if(lastRefresh!=0)refreshAt=Math.max(refreshAt,refreshAllowedAt(held,session.fastRefresh));
                     // A late burst of complete pictures can prove that UDP
                     // has recovered while the relay is still silent. Allow
                     // one refresh inside the existing progress deadline.
@@ -1038,13 +1051,14 @@ final class DirectVideo implements Closeable {
                         wake=Math.min(wake,refreshAt);
                     }else if(eligible){
                         request(next,REFRESH_REQUEST);
-                        lastRefresh=now;
+                        recordRefresh(now);
                         askedRefresh=true;
                         refreshRequests++;
                         if(late)checkedRelay=true; // Do not stack another relay grace period.
                         deadline=Math.max(deadline,now+(late?refreshBudget():Math.min(110_000_000L,after+20_000_000L)));
                     }
                 }else if(askedRefresh && !retriedRefresh && hevc && held>=4 && tail &&
+                        (!session.fastRefresh || now>=refreshAllowedAt(held,true)) &&
                         restartAt<=next && lastProgress>lastRefresh &&
                         lastProgress-lastRefresh>=Math.max(80_000_000L,roundTrip) &&
                         waiting+refreshBudget()<HANDOFF_NS && now<deadline && picture.repairsExhausted()){
@@ -1052,7 +1066,7 @@ final class DirectVideo implements Closeable {
                     // receipts. Retry once on fresh progress, without extending
                     // the handoff or sending more fragment requests.
                     request(next,REFRESH_REQUEST);
-                    lastRefresh=now;
+                    recordRefresh(now);
                     retriedRefresh=true;
                     refreshRequests++;
                 }

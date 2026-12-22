@@ -1,5 +1,5 @@
 # Run from Windows with JAVA_HOME (JDK 17+) and ANDROID_HOME (SDK platform 36).
-param([string]$BuildTools="35.0.0", [ValidateRange(60,999)][int]$RendererRelease, [switch]$Trials)
+param([string]$BuildTools="35.0.0", [ValidateRange(60,999)][int]$RendererRelease, [switch]$Trials, [switch]$RefreshTrial)
 $ErrorActionPreference="Stop"
 $key=Join-Path $PSScriptRoot 'bin\lab.p12'
 $bt=Join-Path $env:ANDROID_HOME "build-tools\$BuildTools"
@@ -25,7 +25,8 @@ function New-LabPackage([int]$Code,[string]$Name,[string]$Destination) {
     $exclude=if($renderer){@('NightActivity.java','NightThermals.java','NightPower.java','NightLink.java','LabPeer.java','RendererConnection.java','RendererInstall.java','Style.java')}else{@()}
     $build=if($renderer){$Code}else{580}
     $bundled=if($renderer){'false'}else{'true'}
-    "package org.arcsec.viewer; final class RendererBuild { static final int CODE=$build; static final boolean BUNDLED=$bundled; }" | Set-Content -Encoding ascii bin\generated\org\arcsec\viewer\RendererBuild.java
+    $shortRefresh=if($renderer -and $RendererRelease -and $RefreshTrial){'true'}else{'false'}
+    "package org.arcsec.viewer; final class RendererBuild { static final int CODE=$build; static final boolean BUNDLED=$bundled; static final boolean REFRESH_TRIAL=$shortRefresh; }" | Set-Content -Encoding ascii bin\generated\org\arcsec\viewer\RendererBuild.java
     $sources=@(Get-ChildItem -Path src,bin\generated\org\arcsec\viewer -Filter *.java -File -Recurse | Where-Object { $_.Name -notin $exclude } | Select-Object -ExpandProperty FullName)
     Invoke-ViewerTool "$java\javac.exe" -encoding UTF-8 --release 17 -classpath $api -d bin\classes @sources
     $jar=if($renderer){'bin\renderer.jar'}else{'bin\viewer.jar'}

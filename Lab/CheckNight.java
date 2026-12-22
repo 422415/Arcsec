@@ -11,18 +11,27 @@ public class CheckNight {
             var udp=new DatagramSocket(new InetSocketAddress(InetAddress.getLoopbackAddress(),0));
             var path=new DirectVideo(udp,new byte[76],1)){
             udp.setSoTimeout(20); // Same starting socket timeout as the route handshake.
-            session.configureTrial(560,false);
+            session.configureTrial(560,false,false);
             if(session.skipRelayCopies || !session.spaceUnusedCopies)throw new AssertionError("Built-in profile changed");
-            session.configureTrial(560,true);
+            session.configureTrial(560,true,false);
             path.fastRepair=path.hevc=true;
             if(path.read(2,session)!=null || path.copyRequests!=0 || session.skippedCopyRequests!=1 ||
                 session.awaitingCopy() || session.fasterSettle || session.spaceUnusedCopies)
                 throw new AssertionError("No-copy trial failed to hand off after silence");
-            session.configureTrial(570,true);
-            if(session.skipRelayCopies || session.fasterSettle || session.spaceUnusedCopies)
+            session.configureTrial(560,true,true);
+            if(!session.fastRefresh || session.skipRelayCopies || session.spaceUnusedCopies || session.fasterSettle)
+                throw new AssertionError("Refresh trial must only change refresh timing");
+            path.recordRefresh(1_000_000_000L);
+            if(path.refreshAllowedAt(2,false)!=3_000_000_000L || path.refreshAllowedAt(4,false)!=1_600_000_000L ||
+                path.refreshAllowedAt(2,true)!=1_080_000_000L)throw new AssertionError("HEVC refresh spacing");
+            path.recordRefresh(1_100_000_000L);
+            path.recordRefresh(1_200_000_000L);
+            if(path.refreshAllowedAt(4,true)!=3_000_000_000L)throw new AssertionError("Rolling refresh request limit");
+            session.configureTrial(570,true,true);
+            if(session.fastRefresh || session.skipRelayCopies || session.fasterSettle || session.spaceUnusedCopies)
                 throw new AssertionError("Control must restore optional copies with identical pacing");
         }
-        System.out.println("PASS optional copies suppressed once during UDP silence, full handoff still due");
+        System.out.println("PASS no-copy handoff and independent HEVC refresh trial with rolling limit");
     }
 
     static void checkRenderTiming(){

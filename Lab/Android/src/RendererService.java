@@ -34,7 +34,7 @@ public final class RendererService extends Service {
             LanSession session=new LanSession();
             // Profiles use the original experiment IDs. The actual bound
             // renderer version stays constant when switching built-in trials.
-            session.configureTrial(profile,!RendererBuild.BUNDLED && address.startsWith("lab:"));
+            session.configureTrial(profile,!RendererBuild.BUNDLED && address.startsWith("lab:"),RendererBuild.REFRESH_TRIAL);
             if(RendererBuild.BUNDLED || address.startsWith("lab:"))
                 session.log.event((RendererBuild.BUNDLED?"Built-in":"Renderer "+RendererBuild.CODE)+" profile "+profile);
             refresh=period;
@@ -117,7 +117,8 @@ public final class RendererService extends Service {
         String report=session.log.report();
         if(!RendererBuild.BUNDLED && address.startsWith("lab:"))
             report+="\nOptional relay copies "+(session.skipRelayCopies?"off":"on")+
-                    ", requests skipped "+session.skippedCopyRequests+", relay handoff enabled\n";
+                    ", requests skipped "+session.skippedCopyRequests+", relay handoff enabled\n"+
+                    "HEVC refresh spacing "+(session.fastRefresh?"adaptive, max 3 requests per 2 s":"standard")+"\n";
         data.putString("report",report);
         try{progress.finished(data);}catch(RemoteException gone){/* Controller closed. */}
     }
