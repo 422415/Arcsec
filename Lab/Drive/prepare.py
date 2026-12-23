@@ -14,6 +14,7 @@ senders = {
     84: "e98ab9f142bb53380aa13a540788158ed5b7cf1c",
     85: "f059b6c3e499e6a0b28562751a69565b8d187fbf",
 }
+senders[91] = senders[82]  # Control plus bounded HEVC successors on delayed feedback.
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("base", type=int, choices=senders)
 parser.add_argument("--repo", type=Path, default=lab.parent)
@@ -44,6 +45,19 @@ hooks = {
          "                        if (input.Kind == InputKind.RequestJpeg)"),
     ],
 }
+
+if args.base == 91:
+    marker = "bool quietRepeat = received == repeatThrough && oldest >= 150;"
+    hooks["Session.cs"].append((marker, marker + """
+                        if (!directProbe && motion && healthyBeforeGap && Video is not null &&
+                            currentCodec == FrameCodec.Hevc420 && received > replacedThrough &&
+                            received != repeatThrough && received > stallProbeThrough &&
+                            FeedbackProbes.Allowed(Pending, extraPictures, oldest, withProbe, targetMbps) &&
+                            Video.BufferedAfter(received) == 0)
+                        {
+                            directProbe = probeGroup = true;
+                            probeMs = FeedbackProbes.IntervalMs;
+                        }"""))
 
 out = lab / "obj" / f"drive-{args.base}"
 out.mkdir(parents=True, exist_ok=True)

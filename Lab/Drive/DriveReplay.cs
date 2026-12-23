@@ -137,6 +137,13 @@ internal sealed class DriveReplay
     // without starting a station, opening a desktop or contacting the phone.
     internal static async Task CheckAsync()
     {
+        // A delayed return path may keep moving without spending the
+        // repair reserve or allowing unlimited sends without feedback.
+        if (!FeedbackProbes.Allowed(11, 2, 240, 48_000, 2) ||
+            FeedbackProbes.Allowed(17, 2, 240, 48_000, 2) ||
+            FeedbackProbes.Allowed(11, 2, 240, 80_000, 2) ||
+            FeedbackProbes.Allowed(11, 9, 740, 48_000, 2))
+            throw new InvalidDataException("Feedback probe budget");
         for (int i = 0; i < Drive.Length; ++i)
         {
             var w = Drive[i];

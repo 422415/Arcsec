@@ -19,6 +19,8 @@ Worker 86 uses sender 78. Replace 78 throughout with 79 for worker 87 and earlie
 
 For the lost recovery frame trial, use sender 82 for the control (worker 89) and sender 83 for the comparison (worker 90). Sender 83 can resend the HEVC recovery frame once if the phone repeats its last receipt after at least 340 ms without progress.
 
+Worker 91 uses `-p:DriveBase=91` with sender 82 and one change to HEVC on direct video. When a healthy feedback path goes quiet, the sender can continue with a fresh picture every 65 ms within its byte and history limits. Repeated or selective receipts leave recovery to the existing repair logic. Compare with worker 89.
+
 All workers use the same view-only motion library as the Lab. The self-check sends encrypted dummy data over loopback and skips the clean intervals. It does not launch a station or measure Android rendering.
 
 ## Compare

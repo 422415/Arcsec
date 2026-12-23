@@ -1,0 +1,17 @@
+namespace Arcsec;
+
+// The last healthy ACK may be followed by a quiet return path while the
+// phone still receives video. Send spaced successors from the current
+// reference chain. A repeat or a selective receipt takes the repair path.
+internal static class FeedbackProbes
+{
+    internal const int IntervalMs = 65;
+
+    // Count the ordinary probes too. Leave a repair batch and a refresh
+    // slot in history and price the next picture against the stall budget.
+    internal static bool Allowed(uint pending, int probes, double oldestMs, long withProbe, double mbps) =>
+        mbps is >= 1 and <= VideoAdaptation.InternetBitrateMbps &&
+        pending >= 5 && pending < DirectVideo.Window - DirectVideo.RepairWindow - 1 &&
+        probes < 9 && oldestMs + IntervalMs <= 800 &&
+        withProbe <= Math.Min(192 * 1024, Math.Max(64 * 1024, mbps * 125 * 300));
+}
