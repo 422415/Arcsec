@@ -38,6 +38,16 @@ public class CheckNight {
                     path.relayReadyAfterSilence(start+60_000_000L,start+150_000_000L) ||
                     path.relayReadyAfterSilence(start,start+230_000_000L))
                 throw new AssertionError("Early handoff requires sustained UDP silence and a live relay");
+            path.probes=null;
+            path.startHandoff(3,true);
+            path.pause(3);
+            long now=System.nanoTime();
+            if(path.nextProbeDelay(now)==0 || path.nextProbeDelay(now-210_000_000L)!=0)
+                throw new AssertionError("Only hold the return while relay video is flowing");
+            path.startHandoff(4,false);
+            path.pause(4);
+            if(path.nextProbeDelay(System.nanoTime())!=0)
+                throw new AssertionError("Fresh route verification must remain immediate");
         }
         System.out.println("PASS no-copy handoff and independent HEVC refresh trial with rolling limit");
     }

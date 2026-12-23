@@ -50,7 +50,7 @@ final class LanSession implements Closeable {
     private volatile long backupDelay;
     private static final long UNUSED_COPY_PAUSE=60_000_000_000L;
     private long backupBackoff,nextBackupProbe;
-    boolean spaceUnusedCopies,fasterSettle,skipRelayCopies,fastRefresh,earlyHandoff;
+    boolean spaceUnusedCopies,fasterSettle,skipRelayCopies,fastRefresh,earlyHandoff,settleRelay;
     int skippedCopyRequests;
 
     void configureTrial(int profile,boolean savedRenderer,boolean refreshTrial){
@@ -337,7 +337,7 @@ final class LanSession implements Closeable {
             var result=attempt.finish(route,route!=0 && checking.join());
             if(result!=null){
                 if(samplePaths)result.probes=log;
-                result.startHandoff(number+1);
+                result.startHandoff(number+1,false);
                 onRelay=true;
                 media=result;
                 if(socket.isClosed())result.close();
@@ -763,7 +763,7 @@ final class LanSession implements Closeable {
                 else{
                     onRelay=true;
                     replayNext=number+1;
-                    path.startHandoff(replayNext);
+                    path.startHandoff(replayNext,settleRelay && path.hevc);
                     int cache=path.cachedAfter(replayNext);
                     synchronized(this){
                         if(cache!=0)send(RELAY_CACHE,cache);

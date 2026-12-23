@@ -53,7 +53,7 @@ final class DirectVideo implements Closeable {
     private int replies;
     private int probeBoundary,returnBoundary,handoffArrival;
     private long lastValidUdp;
-    private boolean waitingForUdp;
+    private boolean waitingForUdp,awaitingVideo;
     long datagrams,stamped;
     Timing timing;
 
@@ -275,9 +275,10 @@ final class DirectVideo implements Closeable {
         return mask;
     }
 
-    void startHandoff(int next){
+    void startHandoff(int next,boolean settleIfSilent){
         startProbes();
         waitingForUdp=true;
+        awaitingVideo=settleIfSilent;
         if(probes!=null)probes.handoffStarted(next,lastValidUdp);
     }
 
@@ -316,6 +317,10 @@ final class DirectVideo implements Closeable {
             startProbes();
             // Discourage rapid switching only once relay video is usable.
             if(restoredAt!=0 && probeAfter-restoredAt<5_000_000_000L)probeAfter+=3_000_000_000L;
+            // Small UDP echoes can still get through while video is lost.
+            // Keep playing a working relay before challenging the route.
+            // nextProbeDelay releases this hold if relay pictures stall.
+            else if(awaitingVideo)probeAfter+=350_000_000L;
         }
     }
 
@@ -826,7 +831,10 @@ final class DirectVideo implements Closeable {
         recordArrival(arrived,arrived-waitingSince,kernel==null?0:kernel.timestamp,
                 System.currentTimeMillis()*1_000_000L);
         int id=accept(next,arrived);
-        if(id>0)validUdp(arrived);
+        if(id>0){
+            awaitingVideo=false;
+            validUdp(arrived);
+        }
         if(id>newest)newest=id;
         if((returning || fastRepair) && id>next && id>restartAt){
             Picture later=pending.get(id);

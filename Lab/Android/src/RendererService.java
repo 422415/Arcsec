@@ -38,6 +38,7 @@ public final class RendererService extends Service {
             // Keep their profile meanings unchanged until a trial release arrives.
             session.configureTrial(profile,RendererBuild.CODE>=680 && address.startsWith("lab:"),RendererBuild.REFRESH_TRIAL);
             session.earlyHandoff=RendererBuild.CODE>=700 && profile==570 && address.startsWith("lab:");
+            session.settleRelay=session.earlyHandoff && RendererBuild.CODE>=720;
             if(RendererBuild.BUNDLED || address.startsWith("lab:"))
                 session.log.event((RendererBuild.BUNDLED?"Built-in":"Renderer "+RendererBuild.CODE)+" profile "+profile);
             refresh=period;
