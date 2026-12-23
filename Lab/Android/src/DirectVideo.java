@@ -32,7 +32,7 @@ final class DirectVideo implements Closeable {
     private final SecretKeySpec videoKey;
     final String route;
     int repairs, recovered, receiptRepeats;
-    boolean fastRepair,hevc;
+    boolean fastRepair,hevc,checkStalledRelay;
     private boolean returning;
     int wholeRequests,copyRequests,copyWins,copyDeferrals,aheadRequests,aheadReady;
     int selective,refreshRequests,restarts,abandoned,reused,handoffWins;
@@ -440,7 +440,11 @@ final class DirectVideo implements Closeable {
         long now=System.nanoTime();
         long due=probes==null?probeAfter:Math.min(probeAfter,sampleAfter);
         if(probeSent==0 && replies==0){
-            long limit=waitingSince+200_000_000L;
+            // Only shorten the initial hold when a full UDP round trip
+            // fits inside this missing relay picture. Both challenges
+            // still have to pass before the phone can request a return.
+            boolean fresh=checkStalledRelay && probes!=null && probes.freshUdpEcho(waitingSince,now);
+            long limit=waitingSince+(fresh?85_000_000L:200_000_000L);
             due=Math.min(due,limit);
             if(now>=limit)probeAfter=Math.min(probeAfter,now);
         }

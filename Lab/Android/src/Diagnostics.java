@@ -116,6 +116,11 @@ final class Diagnostics {
         for(Gap g:pathGaps)if(g.relay && g.after<0 && now>=g.arrived)g.after=now-g.arrived;
     }
 
+    synchronized boolean freshUdpEcho(long since,long now){
+        return udpRtt>=0 && udpRtt<=80_000_000L && udpPulse-udpRtt>=since &&
+                udpPulse<=now && now-udpPulse<=65_000_000L;
+    }
+
     synchronized boolean liveRelay(long since,long now){
         return timelyRun>0 && lastTimely>since && lastTimely<=now && now-lastTimely<=65_000_000L;
     }

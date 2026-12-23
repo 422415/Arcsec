@@ -51,6 +51,7 @@ final class LanSession implements Closeable {
     private static final long UNUSED_COPY_PAUSE=60_000_000_000L;
     private long backupBackoff,nextBackupProbe;
     boolean spaceUnusedCopies,fasterSettle,skipRelayCopies,fastRefresh,earlyHandoff,settleRelay,progressHandoff,settleRepairs;
+    boolean checkStalledRelay;
     int skippedCopyRequests;
 
     void configureTrial(int profile,boolean savedRenderer,boolean refreshTrial){
@@ -763,6 +764,7 @@ final class LanSession implements Closeable {
                 else{
                     onRelay=true;
                     replayNext=number+1;
+                    path.checkStalledRelay=checkStalledRelay && path.hevc;
                     path.startHandoff(replayNext,settleRelay && path.hevc);
                     int cache=path.cachedAfter(replayNext);
                     synchronized(this){
