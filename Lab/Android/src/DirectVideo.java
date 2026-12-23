@@ -54,6 +54,7 @@ final class DirectVideo implements Closeable {
     private int probeBoundary,returnBoundary,handoffArrival;
     private long lastValidUdp;
     private boolean waitingForUdp,awaitingVideo;
+    private long replayUntil;
     long datagrams,stamped;
     Timing timing;
 
@@ -277,9 +278,20 @@ final class DirectVideo implements Closeable {
 
     void startHandoff(int next,boolean settleIfSilent){
         startProbes();
+        replayUntil=0;
         waitingForUdp=true;
         awaitingVideo=settleIfSilent;
         if(probes!=null)probes.handoffStarted(next,lastValidUdp);
+    }
+
+    // Before pause() sees the first regular relay picture we may already
+    // be playing ordered repairs. Small replies alone can still beat video.
+    void replayDelivered(long now){
+        replayUntil=now+200_000_000L;
+    }
+
+    boolean playingRepairs(long now){
+        return awaitingVideo && replayUntil!=0 && now<replayUntil;
     }
 
     private void validUdp(long now){
@@ -396,6 +408,13 @@ final class DirectVideo implements Closeable {
             handoffArrival=0;
         }
         if(boundary==probeBoundary && ++replies>=2){
+            if(playingRepairs(now)){
+                // A second challenge was already in flight. Require a fresh
+                // reply once the relay stalls. Never hold up a relay read.
+                replies=1;
+                probeAfter=replayUntil;
+                return;
+            }
             request(boundary,RETURN_REQUEST);
             returnBoundary=boundary;
             replies=0;
@@ -872,7 +891,7 @@ final class DirectVideo implements Closeable {
         long since=System.nanoTime();
         while(!relay.isDone()){
             long now=System.nanoTime();
-            if(probe && now>=probeAfter){
+            if(probe && now>=probeAfter && (probeBoundary==0 || !playingRepairs(now))){
                 if(probeSent!=0)replies=0;
                 challenge(now,4);
                 probeSent=now;

@@ -42,6 +42,13 @@ public class CheckNight {
                 throw new AssertionError("Early handoff requires sustained UDP silence and a live relay");
             path.probes=null;
             path.startHandoff(3,true);
+            long repair=System.nanoTime();
+            if(path.playingRepairs(repair))throw new AssertionError("No relay video yet");
+            path.replayDelivered(repair);
+            if(!path.playingRepairs(repair+65_000_000L) || path.playingRepairs(repair+200_000_000L))
+                throw new AssertionError("Only defer a probe return while HEVC repairs are arriving");
+            path.startHandoff(3,true);
+            if(path.playingRepairs(repair+90_000_000L))throw new AssertionError("A new outage must race immediately");
             path.pause(3);
             long now=System.nanoTime();
             if(path.nextProbeDelay(now)==0 || path.nextProbeDelay(now-210_000_000L)!=0)

@@ -50,7 +50,7 @@ final class LanSession implements Closeable {
     private volatile long backupDelay;
     private static final long UNUSED_COPY_PAUSE=60_000_000_000L;
     private long backupBackoff,nextBackupProbe;
-    boolean spaceUnusedCopies,fasterSettle,skipRelayCopies,fastRefresh,earlyHandoff,settleRelay,progressHandoff;
+    boolean spaceUnusedCopies,fasterSettle,skipRelayCopies,fastRefresh,earlyHandoff,settleRelay,progressHandoff,settleRepairs;
     int skippedCopyRequests;
 
     void configureTrial(int profile,boolean savedRenderer,boolean refreshTrial){
@@ -831,6 +831,7 @@ final class LanSession implements Closeable {
             if(onRelay && path!=null){
                 if(replayNext==0)path.relayArrived(number);
                 else if(orderedUdp)path.handoffArrived(number);
+                else if(settleRepairs && !picture.udp && picture.hevc)path.replayDelivered(picture.arrived);
             }
             send(ARRIVED,number);
         }
