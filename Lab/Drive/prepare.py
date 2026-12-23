@@ -24,6 +24,7 @@ senders[97] = senders[82]  # Worker 95 with a shorter one-shot relay feedback wa
 senders[98] = senders[82]  # Credit elapsed time on healthy direct feedback gaps.
 senders[99] = senders[82]  # Keep the first extended probe at the preceding probe cadence.
 senders[100] = senders[82]  # Hold that cadence for one more small-window probe.
+senders[101] = senders[82]  # Keep the same spacing if a burst skipped the ordinary probes.
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("base", type=int, choices=senders)
 parser.add_argument("--repo", type=Path, default=lab.parent)
@@ -68,8 +69,10 @@ if args.base >= 91:
                         {
                             directProbe = probeGroup = true;
                             probeMs = DriveBase.Number >= 99 && fps == 60
-                                ? FeedbackProbes.DirectInterval(Pending, extraPictures, oldest, DriveBase.Number >= 100)
+                                ? FeedbackProbes.DirectInterval(Pending, extraPictures, oldest, DriveBase.Number)
                                 : FeedbackProbes.IntervalMs;
+                            if (DriveBase.Number >= 101 && Pending == 10)
+                                DriveReplay.Current.FirstTenPending(sent + 1, extraPictures, (int)oldest, probeMs);
                         }"""))
 
 if args.base >= 92:

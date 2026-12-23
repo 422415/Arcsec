@@ -42,6 +42,7 @@ internal sealed class DriveReplay
     int seen, queued, dropped, waits, overflow, released;
     int stopAge;
     string byteStop = "";
+    string? firstTen;
     Task drain = Task.CompletedTask;
     bool draining;
 
@@ -131,6 +132,11 @@ internal sealed class DriveReplay
         byteStop = $" byteStop={frame}/{age}/{projected}/{budget}";
     }
 
+    // Match the first ten-picture probe decision to the phone's frame ID.
+    // The pending count in the picture header comes from an earlier write.
+    internal void FirstTenPending(uint frame, int probes, int age, int interval) =>
+        firstTen ??= $" tenPending={frame}/{probes}/{age}/{interval}";
+
     internal void Record()
     {
         var root = Directory.GetParent(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
@@ -138,7 +144,7 @@ internal sealed class DriveReplay
         var host = root.GetDirectories("reports").Single().GetFiles("???.host").MaxBy(f => f.Name);
         if (host == null || File.ReadAllText(host.FullName).Trim() != FileVersionInfo.GetVersionInfo(Environment.ProcessPath!).ProductVersion) return;
         string line = $"drive=v1 base={DriveBase.Number} ms={Millis} mask={seen:X}/{(1 << windows.Length)-1:X} " +
-                      $"queued={queued} released={released} overflow={overflow} dropped={dropped} waits={waits}{byteStop}";
+                      $"queued={queued} released={released} overflow={overflow} dropped={dropped} waits={waits}{byteStop}{firstTen}";
         File.WriteAllText(Path.ChangeExtension(host.FullName, ".drive"), line);
     }
 
@@ -164,12 +170,14 @@ internal sealed class DriveReplay
             FeedbackProbes.Allowed(17, 11, 700, 54_000, 1.75, true) ||
             FeedbackProbes.Allowed(16, 11, 740, 54_000, 1.75, true))
             throw new InvalidDataException("Spare direct slots must preserve repair space and age limit");
-        if (FeedbackProbes.DirectInterval(10, 2, 180) != 40 ||
-            FeedbackProbes.DirectInterval(10, 3, 200) != FeedbackProbes.IntervalMs ||
-            FeedbackProbes.DirectInterval(10, 3, 200, true) != 40 ||
-            FeedbackProbes.DirectInterval(11, 3, 200, true) != FeedbackProbes.IntervalMs ||
-            FeedbackProbes.DirectInterval(10, 3, 236, true) != FeedbackProbes.IntervalMs ||
-            FeedbackProbes.DirectInterval(10, 4, 200, true) != FeedbackProbes.IntervalMs)
+        if (FeedbackProbes.DirectInterval(10, 2, 180, 99) != 40 ||
+            FeedbackProbes.DirectInterval(10, 3, 200, 99) != FeedbackProbes.IntervalMs ||
+            FeedbackProbes.DirectInterval(10, 3, 200, 100) != 40 ||
+            FeedbackProbes.DirectInterval(10, 0, 180, 100) != FeedbackProbes.IntervalMs ||
+            FeedbackProbes.DirectInterval(10, 0, 180, 101) != 40 ||
+            FeedbackProbes.DirectInterval(11, 1, 180, 101) != FeedbackProbes.IntervalMs ||
+            FeedbackProbes.DirectInterval(10, 1, 236, 101) != FeedbackProbes.IntervalMs ||
+            FeedbackProbes.DirectInterval(10, 4, 200, 101) != FeedbackProbes.IntervalMs)
             throw new InvalidDataException("Shorter probe spacing must respect the queue, age and probe limits");
         if (FeedbackProbes.Remaining(20, 60, 13.2) != 7 || FeedbackProbes.Remaining(40, 60, 32) != 24)
             throw new InvalidDataException("Credit elapsed time up to one frame before starting the probe timer");

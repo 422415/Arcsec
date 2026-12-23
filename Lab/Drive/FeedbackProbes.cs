@@ -7,12 +7,15 @@ internal static class FeedbackProbes
 {
     internal const int IntervalMs = 65;
 
-    // A small starting window can still have just ten outstanding pictures
-    // after three probes. Keep the 40 ms cadence there without spending
-    // extra slots or extending the 300 ms horizon for short feedback gaps.
-    internal static int DirectInterval(uint pending, int probes, double oldestMs, bool extend = false) =>
-        (probes == 2 || (extend && probes == 3)) && pending <= 10 && oldestMs + IntervalMs <= 300
-            ? 40 : IntervalMs;
+    // A paced burst can fill the small window before either ordinary probe.
+    // Keep the short cadence in that case too, without extending the horizon
+    // or spending more slots. Allowed has already checked the byte budget.
+    internal static int DirectInterval(uint pending, int probes, double oldestMs, int worker)
+    {
+        if (pending > 10 || oldestMs + IntervalMs > 300) return IntervalMs;
+        bool shortWait = probes == 2 || (worker >= 100 && probes == 3) || (worker >= 101 && probes < 2);
+        return shortWait ? 40 : IntervalMs;
+    }
 
     // The frame clock runs before WaitForRoom. Credit just that period.
     // The room timer already subtracts time since the wait began.
