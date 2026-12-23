@@ -12,7 +12,10 @@ internal static class FeedbackProbes
     // or spending more slots. Allowed has already checked the byte budget.
     internal static int DirectInterval(uint pending, int probes, double oldestMs, int worker)
     {
-        if (pending > 10 || oldestMs + IntervalMs > 300) return IntervalMs;
+        // One more paced successor can still fit the same 300 ms horizon.
+        // Leave the remaining slots on the slower cadence for long stalls.
+        uint fastLimit = worker >= 102 ? 11u : 10u;
+        if (pending > fastLimit || oldestMs + IntervalMs > 300) return IntervalMs;
         bool shortWait = probes == 2 || (worker >= 100 && probes == 3) || (worker >= 101 && probes < 2);
         return shortWait ? 40 : IntervalMs;
     }

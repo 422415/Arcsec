@@ -176,6 +176,9 @@ internal sealed class DriveReplay
             FeedbackProbes.DirectInterval(10, 0, 180, 100) != FeedbackProbes.IntervalMs ||
             FeedbackProbes.DirectInterval(10, 0, 180, 101) != 40 ||
             FeedbackProbes.DirectInterval(11, 1, 180, 101) != FeedbackProbes.IntervalMs ||
+            FeedbackProbes.DirectInterval(11, 2, 225, 102) != 40 ||
+            FeedbackProbes.DirectInterval(11, 2, 236, 102) != FeedbackProbes.IntervalMs ||
+            FeedbackProbes.DirectInterval(12, 2, 225, 102) != FeedbackProbes.IntervalMs ||
             FeedbackProbes.DirectInterval(10, 1, 236, 101) != FeedbackProbes.IntervalMs ||
             FeedbackProbes.DirectInterval(10, 4, 200, 101) != FeedbackProbes.IntervalMs)
             throw new InvalidDataException("Shorter probe spacing must respect the queue, age and probe limits");
