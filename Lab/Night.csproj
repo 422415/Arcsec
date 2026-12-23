@@ -21,6 +21,7 @@
     <DriveBase Condition="'$(Version)' == '0.94.0'">94</DriveBase>
     <DriveBase Condition="'$(Version)' == '0.95.0'">95</DriveBase>
     <DriveBase Condition="'$(Version)' == '0.96.0'">96</DriveBase>
+    <DriveBase Condition="'$(Version)' == '0.97.0'">97</DriveBase>
     <Version Condition="'$(DriveBase)' == '78'">0.86.0</Version>
     <Version Condition="'$(DriveBase)' == '79'">0.87.0</Version>
     <Version Condition="'$(DriveBase)' == '80'">0.88.0</Version>
@@ -32,6 +33,7 @@
     <Version Condition="'$(DriveBase)' == '94'">0.94.0</Version>
     <Version Condition="'$(DriveBase)' == '95'">0.95.0</Version>
     <Version Condition="'$(DriveBase)' == '96'">0.96.0</Version>
+    <Version Condition="'$(DriveBase)' == '97'">0.97.0</Version>
     <DefineConstants Condition="'$(DriveBase)' != ''">$(DefineConstants);DRIVE_REPLAY</DefineConstants>
     <DefineConstants Condition="'$(DriveBase)' != '' and '$(DriveBase)' != '85'">$(DefineConstants);BEFORE_REFRESH_TRIAL</DefineConstants>
     <DefaultItemExcludes>$(DefaultItemExcludes);transport/**;Android/bin/**;smoke-*/**;Arcsec-Night-*/**</DefaultItemExcludes>
