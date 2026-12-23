@@ -44,6 +44,12 @@ public class CheckNight {
 
     static void checkRenderTiming(){
         Diagnostics log=new Diagnostics();
+        log.event("HEVC 4:2:0 1920x1080");
+        for(int i=0;i<32;i++)log.event("Route change");
+        log.event("Adaptive HEVC resize to 1280x720");
+        for(int i=0;i<24;i++)log.event("Route change");
+        if(!log.report().contains("HEVC 4:2:0 1920x1080") || !log.report().contains("1280x720"))
+            throw new AssertionError("Handoffs hid a decoder or resize event");
         long first=System.nanoTime()/1000*1000;
         byte[] fields=new byte[28];
         log.pathTiming(first,1,true,false,fields,100,true,first);

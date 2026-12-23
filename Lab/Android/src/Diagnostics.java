@@ -262,7 +262,9 @@ final class Diagnostics {
 
     synchronized void event(String stage){
         if(ended!=0)return;
-        if(events.size()==24)events.removeFirst();
+        // Startup and eight handoffs can exceed 40 events. The station
+        // needs the decoder and any resize lines to qualify the round.
+        if(events.size()==64)events.removeFirst();
         events.addLast(String.format(Locale.US,"+%.3fs  %s\n",seconds(System.nanoTime()),stage));
     }
 
