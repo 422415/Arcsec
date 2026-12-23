@@ -15,7 +15,7 @@ $check = Start-Process -FilePath Lab/bin/drive-78/ArcsecNight.exe -ArgumentList 
 if ($check.ExitCode) { throw 'Drive check failed' }
 ```
 
-Worker 86 uses sender 78. Change 78 to 79 throughout for worker 87 and the earlier HEVC recovery trial. Both use the same view-only motion library as the Lab. The self-check sends encrypted dummy data over loopback and skips the clean intervals. It does not launch a station or measure Android rendering.
+Worker 86 uses sender 78. Replace 78 throughout with 79 for worker 87 and earlier HEVC recovery, or with 80 for worker 88, which also processes receipts separately from paced repairs. All three use the same view-only motion library as the Lab. The self-check sends encrypted dummy data over loopback and skips the clean intervals. It does not launch a station or measure Android rendering.
 
 ## Compare
 
