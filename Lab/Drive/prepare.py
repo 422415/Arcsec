@@ -26,6 +26,7 @@ senders[99] = senders[82]  # Keep the first extended probe at the preceding prob
 senders[100] = senders[82]  # Hold that cadence for one more small-window probe.
 senders[101] = senders[82]  # Keep the same spacing if a burst skipped the ordinary probes.
 senders[102] = senders[82]  # Avoid a second long wait on the same short ACK pause.
+senders[103] = senders[82]  # Price the short probe against its own 300 ms deadline.
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("base", type=int, choices=senders)
 parser.add_argument("--repo", type=Path, default=lab.parent)

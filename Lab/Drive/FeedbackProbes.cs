@@ -15,9 +15,13 @@ internal static class FeedbackProbes
         // One more paced successor can still fit the same 300 ms horizon.
         // Leave the remaining slots on the slower cadence for long stalls.
         uint fastLimit = worker >= 102 ? 11u : 10u;
-        if (pending > fastLimit || oldestMs + IntervalMs > 300) return IntervalMs;
+        // Charging the slow interval for a fast probe adds an extra wait
+        // when the oldest outstanding picture is between 235 and 260 ms.
+        const int shortMs = 40;
+        int reserveMs = worker >= 103 ? shortMs : IntervalMs;
+        if (pending > fastLimit || oldestMs + reserveMs > 300) return IntervalMs;
         bool shortWait = probes == 2 || (worker >= 100 && probes == 3) || (worker >= 101 && probes < 2);
-        return shortWait ? 40 : IntervalMs;
+        return shortWait ? shortMs : IntervalMs;
     }
 
     // The frame clock runs before WaitForRoom. Credit just that period.
