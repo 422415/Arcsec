@@ -7,6 +7,14 @@ internal static class FeedbackProbes
 {
     internal const int IntervalMs = 65;
 
+    // The final low-rate probe can leave a 275 ms hole followed by
+    // another wait for an ACK. Use up to two small successors first,
+    // still inside the caller's byte cap and the nine-probe allowance.
+    internal const int BridgeMs = 135;
+    internal static bool BridgeAllowed(uint pending, int probes, double oldestMs, double feedbackMs, double mbps) =>
+        mbps is >= 1 and <= 2 && pending is 10 or 11 && probes < 9 &&
+        feedbackMs <= 100 && oldestMs + BridgeMs + 275 <= 800;
+
     // A paced burst can fill the small window before either ordinary probe.
     // Keep the short cadence in that case too, without extending the horizon
     // or spending more slots. Allowed has already checked the byte budget.

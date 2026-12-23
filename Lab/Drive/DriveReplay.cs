@@ -43,6 +43,7 @@ internal sealed class DriveReplay
     int stopAge;
     string byteStop = "";
     string? firstTen;
+    string? lastBridge;
     Task drain = Task.CompletedTask;
     bool draining;
 
@@ -137,6 +138,8 @@ internal sealed class DriveReplay
     internal void FirstTenPending(uint frame, int probes, int age, int interval) =>
         firstTen ??= $" tenPending={frame}/{probes}/{age}/{interval}";
 
+    internal void Bridged(uint frame) => lastBridge = $" lastBridge={frame}";
+
     internal void Record()
     {
         var root = Directory.GetParent(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
@@ -144,7 +147,7 @@ internal sealed class DriveReplay
         var host = root.GetDirectories("reports").Single().GetFiles("???.host").MaxBy(f => f.Name);
         if (host == null || File.ReadAllText(host.FullName).Trim() != FileVersionInfo.GetVersionInfo(Environment.ProcessPath!).ProductVersion) return;
         string line = $"drive=v1 base={DriveBase.Number} ms={Millis} mask={seen:X}/{(1 << windows.Length)-1:X} " +
-                      $"queued={queued} released={released} overflow={overflow} dropped={dropped} waits={waits}{byteStop}{firstTen}";
+                      $"queued={queued} released={released} overflow={overflow} dropped={dropped} waits={waits}{byteStop}{firstTen}{lastBridge}";
         File.WriteAllText(Path.ChangeExtension(host.FullName, ".drive"), line);
     }
 
@@ -170,6 +173,12 @@ internal sealed class DriveReplay
             FeedbackProbes.Allowed(17, 11, 700, 54_000, 1.75, true) ||
             FeedbackProbes.Allowed(16, 11, 740, 54_000, 1.75, true))
             throw new InvalidDataException("Spare direct slots must preserve repair space and age limit");
+        if (!FeedbackProbes.BridgeAllowed(10, 3, 320, 89, 1.25) ||
+            FeedbackProbes.BridgeAllowed(12, 3, 320, 89, 1.25) ||
+            FeedbackProbes.BridgeAllowed(11, 9, 320, 89, 1.25) ||
+            FeedbackProbes.BridgeAllowed(11, 4, 391, 89, 1.25) ||
+            FeedbackProbes.BridgeAllowed(10, 3, 320, 145, 1.25))
+            throw new InvalidDataException("Low-rate probe must leave time and space for the final successor");
         if (FeedbackProbes.DirectInterval(10, 2, 180, 99) != 40 ||
             FeedbackProbes.DirectInterval(10, 3, 200, 99) != FeedbackProbes.IntervalMs ||
             FeedbackProbes.DirectInterval(10, 3, 200, 100) != 40 ||

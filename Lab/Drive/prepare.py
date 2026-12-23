@@ -27,6 +27,7 @@ senders[100] = senders[82]  # Hold that cadence for one more small-window probe.
 senders[101] = senders[82]  # Keep the same spacing if a burst skipped the ordinary probes.
 senders[102] = senders[82]  # Avoid a second long wait on the same short ACK pause.
 senders[103] = senders[82]  # Price the short probe against its own 300 ms deadline.
+senders[104] = senders[82]  # Space small successors through low-rate feedback stalls.
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("base", type=int, choices=senders)
 parser.add_argument("--repo", type=Path, default=lab.parent)
@@ -106,6 +107,26 @@ if args.base >= 97:
     # On relay a 275 ms wait can outlast the entire return to UDP.
     hooks["Session.cs"].append(("if (feedbackProbe) interval = 275;",
         "if (feedbackProbe) interval = Video is null && firstRelay > 1 ? 75 : 275;"))
+
+if args.base >= 104:
+    # Keep the original final probe if the gap persists. A new ACK,
+    # repair or route signal still cancels the wait and rechecks eligibility.
+    marker = "if (feedbackProbe) interval = Video is null && firstRelay > 1 ? 75 : 275;"
+    hooks["Session.cs"].extend([
+        ("bool stallProbe = false, feedbackProbe = false;",
+         "bool stallProbe = false, feedbackProbe = false, bridge = false;"),
+        (marker, marker + """
+                            if (feedbackProbe && Video is not null && fps == 60 && received != repeatThrough &&
+                                FeedbackProbes.BridgeAllowed(Pending, extraPictures, oldest, feedback, targetMbps) &&
+                                Video.BufferedAfter(received) == 0)
+                            {
+                                bridge = true;
+                                interval = FeedbackProbes.BridgeMs;
+                            }"""),
+        ("if (feedbackProbe) feedbackProbeThrough = feedbackMark;",
+         """if (bridge) DriveReplay.Current.Bridged(sent + 1);
+                        else if (feedbackProbe) feedbackProbeThrough = feedbackMark;"""),
+    ])
 
 if args.base == 96:
     # Reuse the cancellable frame wait for the final fraction too. A receipt
