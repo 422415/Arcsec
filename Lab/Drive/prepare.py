@@ -23,6 +23,7 @@ senders[96] = senders[82]  # Finish direct probe deadlines on the frame clock.
 senders[97] = senders[82]  # Worker 95 with a shorter one-shot relay feedback wait.
 senders[98] = senders[82]  # Credit elapsed time on healthy direct feedback gaps.
 senders[99] = senders[82]  # Keep the first extended probe at the preceding probe cadence.
+senders[100] = senders[82]  # Hold that cadence for one more small-window probe.
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("base", type=int, choices=senders)
 parser.add_argument("--repo", type=Path, default=lab.parent)
@@ -67,7 +68,7 @@ if args.base >= 91:
                         {
                             directProbe = probeGroup = true;
                             probeMs = DriveBase.Number >= 99 && fps == 60
-                                ? FeedbackProbes.DirectInterval(Pending, extraPictures, oldest)
+                                ? FeedbackProbes.DirectInterval(Pending, extraPictures, oldest, DriveBase.Number >= 100)
                                 : FeedbackProbes.IntervalMs;
                         }"""))
 
