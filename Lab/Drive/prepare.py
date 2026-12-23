@@ -21,6 +21,7 @@ senders[94] = senders[82]  # Use spare direct slots on long feedback stalls.
 senders[95] = senders[82]  # Worker 93 with elapsed frame time credited to the first probes.
 senders[96] = senders[82]  # Finish direct probe deadlines on the frame clock.
 senders[97] = senders[82]  # Worker 95 with a shorter one-shot relay feedback wait.
+senders[98] = senders[82]  # Credit elapsed time on healthy direct feedback gaps.
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("base", type=int, choices=senders)
 parser.add_argument("--repo", type=Path, default=lab.parent)
@@ -60,7 +61,8 @@ if args.base >= 91:
                             received != repeatThrough && received > stallProbeThrough &&
                             Video.BufferedAfter(received) == 0 &&
                             FeedbackProbes.Allowed(Pending, extraPictures, oldest, withProbe, targetMbps,
-                                useSpareSlots: DriveBase.Number == 94, frame: DriveBase.Number >= 95 ? sent + 1 : 0))
+                                useSpareSlots: DriveBase.Number == 94, frame: DriveBase.Number >= 95 ? sent + 1 : 0,
+                                elapsedBudget: DriveBase.Number >= 98))
                         {
                             directProbe = probeGroup = true;
                             probeMs = FeedbackProbes.IntervalMs;
@@ -90,7 +92,7 @@ if args.base >= 95:
                                     Stopwatch.GetElapsedTime(timestamps[sent % History], probeStart).TotalMilliseconds);
                             """ + marker))
 
-if args.base == 97:
+if args.base >= 97:
     # Keep the one successor per feedback mark and its existing byte cap.
     # On relay a 275 ms wait can outlast the entire return to UDP.
     hooks["Session.cs"].append(("if (feedbackProbe) interval = 275;",

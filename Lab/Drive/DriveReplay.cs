@@ -153,6 +153,12 @@ internal sealed class DriveReplay
             FeedbackProbes.Allowed(11, 2, 240, 80_000, 2) ||
             FeedbackProbes.Allowed(11, 9, 740, 48_000, 2))
             throw new InvalidDataException("Feedback probe budget");
+        if (FeedbackProbes.Allowed(11, 3, 319, 117_866, 3) ||
+            !FeedbackProbes.Allowed(11, 3, 319, 117_866, 3, elapsedBudget: true) ||
+            FeedbackProbes.Allowed(11, 3, 299, 117_866, 3, elapsedBudget: true) ||
+            FeedbackProbes.Allowed(14, 6, 600, 168_751, 3, elapsedBudget: true) ||
+            FeedbackProbes.Allowed(14, 6, 600, 192 * 1024 + 1, 4, elapsedBudget: true))
+            throw new InvalidDataException("Elapsed feedback probe budget");
         if (FeedbackProbes.Allowed(14, 9, 550, 54_000, 1.75) ||
             !FeedbackProbes.Allowed(14, 9, 550, 54_000, 1.75, true) ||
             FeedbackProbes.Allowed(17, 11, 700, 54_000, 1.75, true) ||

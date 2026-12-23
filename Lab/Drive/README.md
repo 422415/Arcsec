@@ -31,6 +31,10 @@ Worker 95 uses worker 93's limits. On an established 60 fps HEVC path it counts 
 
 Worker 96 uses worker 95's timers and budgets. A direct HEVC probe at 60 fps finishes its wait on the same high-resolution timer that stages the preceding frames. A receipt can wake the sender early. The last tick only ends the wait.
 
+Worker 97 starts from worker 95. On a relay detour the one permitted feedback probe can follow a 75 ms wait. The limits on outstanding frames and bytes stay the same.
+
+Worker 98 keeps worker 97's relay timing. When direct HEVC was healthy before feedback stalled, the byte limit for spaced probes can rise with the age of the oldest unacknowledged frame from 300 to 450 ms of target bitrate. The 192 KiB ceiling and repair reserve still apply.
+
 All workers use the same view-only motion library as the Lab. The self-check sends encrypted dummy data over loopback and skips the clean intervals. It does not launch a station or measure Android rendering.
 
 ## Compare

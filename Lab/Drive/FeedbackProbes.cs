@@ -19,14 +19,18 @@ internal static class FeedbackProbes
     // Count the ordinary probes too. Leave a repair batch and a refresh
     // slot in history and price the next picture against the stall budget.
     internal static bool Allowed(uint pending, int probes, double oldestMs, long withProbe, double mbps,
-        bool useSpareSlots = false, uint frame = 0)
+        bool useSpareSlots = false, uint frame = 0, bool elapsedBudget = false)
     {
         // A small starting group can hit nine probes with just 14 frames
         // outstanding. Use only the slots left after the repair reserve.
         if (!(mbps is >= 1 and <= VideoAdaptation.InternetBitrateMbps &&
               pending >= 5 && pending < DirectVideo.Window - DirectVideo.RepairWindow - 1 &&
               probes < (useSpareSlots ? 12 : 9) && oldestMs + IntervalMs <= 800)) return false;
-        long budget = (long)Math.Min(192 * 1024, Math.Max(64 * 1024, mbps * 125 * 300));
+        // The first 300 ms can fill the byte budget while there is still
+        // room for paced successors. Count only elapsed time at the target
+        // rate after that, without borrowing from the upcoming probe wait.
+        double budgetMs = elapsedBudget ? Math.Clamp(oldestMs, 300, 450) : 300;
+        long budget = (long)Math.Min(192 * 1024, Math.Max(64 * 1024, mbps * 125 * budgetMs));
         if (withProbe <= budget) return true;
         if (frame != 0) DriveReplay.Current.ByteStop(frame, (int)oldestMs, withProbe, budget);
         return false;
