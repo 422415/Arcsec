@@ -47,6 +47,7 @@ final class DirectVideo implements Closeable {
     private KernelReceiver kernel;
     private long previousStamp,clockOffset;
     private long probeSent,probeAfter,restoredAt;
+    private int restoredPictures;
     Diagnostics probes;
     private long sampleAfter,echoThrough;
     private boolean confirmed;
@@ -512,7 +513,15 @@ final class DirectVideo implements Closeable {
         probeSent=0;
         probeBoundary=returnBoundary=replies=0;
         returning=false;
+        restoredPictures=0;
         restoredAt=System.nanoTime();
+    }
+
+    // Once the restored path has actually delivered two seconds of 60 fps
+    // video, a new outage can use the ordinary relay hold. Echoes and
+    // backup pictures cannot retire the rapid-switch penalty.
+    void directPicture(){
+        if(restoredAt!=0 && ++restoredPictures==120)restoredAt=0;
     }
 
     private static final class Picture {
