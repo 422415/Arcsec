@@ -23,6 +23,8 @@ Worker 91 uses `-p:DriveBase=91` with sender 82 and one change to HEVC on direct
 
 Worker 92 keeps worker 91's UDP behavior. Once the phone acknowledges new HEVC video on the relay, the host can send up to three more pictures at 45 ms intervals during a feedback pause. It keeps the relay's 36 KB and ten-picture limits. Compare with worker 91.
 
+Worker 93 lets those spaced sends use up to 180 ms of video at the target bitrate, capped at 60 KB including outstanding pictures. The ordinary relay window stays at 36 KB or less. Compare with worker 92.
+
 All workers use the same view-only motion library as the Lab. The self-check sends encrypted dummy data over loopback and skips the clean intervals. It does not launch a station or measure Android rendering.
 
 ## Compare

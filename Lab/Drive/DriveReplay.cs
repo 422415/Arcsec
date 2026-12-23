@@ -149,6 +149,10 @@ internal sealed class DriveReplay
             FeedbackProbes.RelayAllowed(8, 3, 235, 35_000, 3) ||
             FeedbackProbes.RelayAllowed(5, 0, 310, 20_000, 3))
             throw new InvalidDataException("Relay feedback probe budget");
+        if (!FeedbackProbes.RelayAllowed(6, 0, 100, 43_750, 3, reserve: true) ||
+            FeedbackProbes.RelayAllowed(8, 2, 190, 60_001, 3, reserve: true) ||
+            FeedbackProbes.RelayAllowed(6, 0, 100, 43_750, 1.5, reserve: true))
+            throw new InvalidDataException("Relay successor reserve");
         for (int i = 0; i < Drive.Length; ++i)
         {
             var w = Drive[i];
