@@ -32,7 +32,7 @@ final class DirectVideo implements Closeable {
     private final SecretKeySpec videoKey;
     final String route;
     int repairs, recovered, receiptRepeats;
-    boolean fastRepair,hevc,checkStalledRelay;
+    boolean fastRepair,hevc,checkStalledRelay,quickHandoff;
     private boolean returning;
     int wholeRequests,copyRequests,copyWins,copyDeferrals,aheadRequests,aheadReady;
     int selective,refreshRequests,restarts,abandoned,reused,handoffWins;
@@ -935,15 +935,18 @@ final class DirectVideo implements Closeable {
     boolean relayReadyAfterSilence(long lastUdp,long now,boolean byProgress){
         if(lastUdp==0 || framePeriod==0 || framePeriod>20_000_000L || roundTrip==0 ||
                 probes==null)return false;
-        // On a proven relay, wait for two 50 ms probe periods or two UDP
-        // round trips and a frame, whichever is longer. Every new
-        // authenticated fragment starts that wait again.
+        // On a fast path allow two full UDP round trips, at least 80 ms.
+        // Every authenticated fragment restarts the wait. The relay must
+        // still deliver three paced pulses, including one during the gap.
         long grace=byProgress?Math.max(100_000_000L,2*roundTrip+framePeriod):
                 Math.max(140_000_000L,2*roundTrip+2*framePeriod);
+        if(quickHandoff && byProgress && roundTrip<=50_000_000L)
+            grace=Math.max(80_000_000L,2*roundTrip);
         return now-lastUdp>=grace && probes.recoveredRelay(lastUdp,now);
     }
 
     byte[] read(int next,LanSession session) throws IOException {
+        quickHandoff=session.quickHandoff && hevc;
         // Initial codec selection also crosses the relay. This timeout is
         // only for complete silence, including the 180 ms idle refresh.
         timing=new Timing();
