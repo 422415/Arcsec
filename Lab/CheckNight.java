@@ -34,9 +34,11 @@ public class CheckNight {
             path.probes=new Diagnostics();
             long start=1_000_000_000L;
             for(int i=0;i<=3;i++)path.probes.relayPulse(50*i,start+i*50_000_000L);
-            if(!path.relayReadyAfterSilence(start,start+150_000_000L) ||
-                    path.relayReadyAfterSilence(start+60_000_000L,start+150_000_000L) ||
-                    path.relayReadyAfterSilence(start,start+230_000_000L))
+            if(!path.relayReadyAfterSilence(start,start+150_000_000L,false) ||
+                    path.relayReadyAfterSilence(start+40_000_000L,start+150_000_000L,false) ||
+                    !path.relayReadyAfterSilence(start+40_000_000L,start+150_000_000L,true) ||
+                    path.relayReadyAfterSilence(start+60_000_000L,start+150_000_000L,true) ||
+                    path.relayReadyAfterSilence(start,start+230_000_000L,true))
                 throw new AssertionError("Early handoff requires sustained UDP silence and a live relay");
             path.probes=null;
             path.startHandoff(3,true);

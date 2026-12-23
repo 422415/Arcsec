@@ -900,10 +900,14 @@ final class DirectVideo implements Closeable {
     // A tagged backup can fill several decode slots without any new UDP.
     // Measure silence across those copies, but only switch to a relay that
     // kept delivering paced pulses during the gap.
-    boolean relayReadyAfterSilence(long lastUdp,long now){
+    boolean relayReadyAfterSilence(long lastUdp,long now,boolean byProgress){
         if(lastUdp==0 || framePeriod==0 || framePeriod>20_000_000L || roundTrip==0 ||
-                probes==null || !pending.isEmpty())return false;
-        long grace=Math.max(140_000_000L,2*roundTrip+2*framePeriod);
+                probes==null)return false;
+        // On a proven relay, wait for two 50 ms probe periods or two UDP
+        // round trips and a frame, whichever is longer. Every new
+        // authenticated fragment starts that wait again.
+        long grace=byProgress?Math.max(100_000_000L,2*roundTrip+framePeriod):
+                Math.max(140_000_000L,2*roundTrip+2*framePeriod);
         return now-lastUdp>=grace && probes.recoveredRelay(lastUdp,now);
     }
 
@@ -965,7 +969,11 @@ final class DirectVideo implements Closeable {
                     copyWins++;
                     return copy;
                 }
-                if(session.earlyHandoff && next>1 && moving && hevc && relayReadyAfterSilence(lastValidUdp,now))
+                // A lone unfinished head can be stranded by a route outage.
+                // Later pictures still take the ordered repair path.
+                if(session.earlyHandoff && next>1 && moving && hevc &&
+                        (pending.isEmpty() || (session.progressHandoff && picture!=null && pending.size()==1)) &&
+                        relayReadyAfterSilence(lastValidUdp,now,session.progressHandoff))
                     return null;
                 // Do not add a speculative retransmission when both routes
                 // are quiet. Keep sending receipts and repairing known holes.
