@@ -7,6 +7,12 @@ internal static class FeedbackProbes
 {
     internal const int IntervalMs = 65;
 
+    // The first probe after the two ordinary successors otherwise adds
+    // 65 ms on top of the frame clock. Keep their 40 ms cadence once
+    // while the queue is small. Leave later probes spaced for long gaps.
+    internal static int DirectInterval(uint pending, int probes, double oldestMs) =>
+        probes == 2 && pending <= 10 && oldestMs + IntervalMs <= 300 ? 40 : IntervalMs;
+
     // The frame clock runs before WaitForRoom. Credit just that period.
     // The room timer already subtracts time since the wait began.
     internal static int Remaining(int interval, int fps, double elapsedMs) =>

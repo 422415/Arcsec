@@ -164,6 +164,10 @@ internal sealed class DriveReplay
             FeedbackProbes.Allowed(17, 11, 700, 54_000, 1.75, true) ||
             FeedbackProbes.Allowed(16, 11, 740, 54_000, 1.75, true))
             throw new InvalidDataException("Spare direct slots must preserve repair space and age limit");
+        if (FeedbackProbes.DirectInterval(10, 2, 180) != 40 ||
+            FeedbackProbes.DirectInterval(10, 3, 200) != FeedbackProbes.IntervalMs ||
+            FeedbackProbes.DirectInterval(12, 2, 344) != FeedbackProbes.IntervalMs)
+            throw new InvalidDataException("Only shorten the first extension on a short feedback gap");
         if (FeedbackProbes.Remaining(20, 60, 13.2) != 7 || FeedbackProbes.Remaining(40, 60, 32) != 24)
             throw new InvalidDataException("Credit elapsed time up to one frame before starting the probe timer");
         var frame = TimeSpan.FromSeconds(1.0 / 60);
