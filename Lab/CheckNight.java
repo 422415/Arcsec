@@ -30,6 +30,14 @@ public class CheckNight {
             session.configureTrial(570,true,true);
             if(session.fastRefresh || session.skipRelayCopies || session.fasterSettle || session.spaceUnusedCopies)
                 throw new AssertionError("Control must restore optional copies with identical pacing");
+            path.feedback(60,40);
+            path.probes=new Diagnostics();
+            long start=1_000_000_000L;
+            for(int i=0;i<=3;i++)path.probes.relayPulse(50*i,start+i*50_000_000L);
+            if(!path.relayReadyAfterSilence(start,start+150_000_000L) ||
+                    path.relayReadyAfterSilence(start+60_000_000L,start+150_000_000L) ||
+                    path.relayReadyAfterSilence(start,start+230_000_000L))
+                throw new AssertionError("Early handoff requires sustained UDP silence and a live relay");
         }
         System.out.println("PASS no-copy handoff and independent HEVC refresh trial with rolling limit");
     }

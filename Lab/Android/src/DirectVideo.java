@@ -889,6 +889,16 @@ final class DirectVideo implements Closeable {
         return null;
     }
 
+    // A tagged backup can fill several decode slots without any new UDP.
+    // Measure silence across those copies, but only switch to a relay that
+    // kept delivering paced pulses during the gap.
+    boolean relayReadyAfterSilence(long lastUdp,long now){
+        if(lastUdp==0 || framePeriod==0 || framePeriod>20_000_000L || roundTrip==0 ||
+                probes==null || !pending.isEmpty())return false;
+        long grace=Math.max(140_000_000L,2*roundTrip+2*framePeriod);
+        return now-lastUdp>=grace && probes.recoveredRelay(lastUdp,now);
+    }
+
     byte[] read(int next,LanSession session) throws IOException {
         // Initial codec selection also crosses the relay. This timeout is
         // only for complete silence, including the 180 ms idle refresh.
@@ -947,6 +957,8 @@ final class DirectVideo implements Closeable {
                     copyWins++;
                     return copy;
                 }
+                if(session.earlyHandoff && next>1 && moving && hevc && relayReadyAfterSilence(lastValidUdp,now))
+                    return null;
                 // Do not add a speculative retransmission when both routes
                 // are quiet. Keep sending receipts and repairing known holes.
                 boolean quiet=moving && newest<next && probes!=null && waiting>=70_000_000L &&
