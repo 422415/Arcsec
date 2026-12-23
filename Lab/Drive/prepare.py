@@ -15,6 +15,7 @@ senders = {
     85: "f059b6c3e499e6a0b28562751a69565b8d187fbf",
 }
 senders[91] = senders[82]  # Control plus bounded HEVC successors on delayed feedback.
+senders[92] = senders[82]  # Keep 91 on UDP and cover established relay playback too.
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("base", type=int, choices=senders)
 parser.add_argument("--repo", type=Path, default=lab.parent)
@@ -46,7 +47,7 @@ hooks = {
     ],
 }
 
-if args.base == 91:
+if args.base in (91, 92):
     marker = "bool quietRepeat = received == repeatThrough && oldest >= 150;"
     hooks["Session.cs"].append((marker, marker + """
                         if (!directProbe && motion && healthyBeforeGap && Video is not null &&
@@ -58,6 +59,19 @@ if args.base == 91:
                             directProbe = probeGroup = true;
                             probeMs = FeedbackProbes.IntervalMs;
                         }"""))
+
+if args.base == 92:
+    marker = "bool directProbe = (!full || probeAge || probeGroup) && Video is not null &&"
+    hooks["Session.cs"].append((marker, """if (!relayProbe && motion && Video is null && suspended is not null &&
+                            currentCodec == FrameCodec.Hevc420 && firstRelay > 1 && received >= firstRelay &&
+                            received > startupThrough && received > replacedThrough && received != repeatThrough &&
+                            progressAt != 0 && feedback < delayLimit &&
+                            FeedbackProbes.RelayAllowed(Pending, extraPictures, oldest, withProbe, targetMbps))
+                        {
+                            relayProbe = true;
+                            probeMs = FeedbackProbes.RelayIntervalMs;
+                        }
+                        """ + marker))
 
 out = lab / "obj" / f"drive-{args.base}"
 out.mkdir(parents=True, exist_ok=True)

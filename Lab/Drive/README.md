@@ -21,6 +21,8 @@ For the lost recovery frame trial, use sender 82 for the control (worker 89) and
 
 Worker 91 uses `-p:DriveBase=91` with sender 82 and one change to HEVC on direct video. When a healthy feedback path goes quiet, the sender can continue with a fresh picture every 65 ms within its byte and history limits. Repeated or selective receipts leave recovery to the existing repair logic. Compare with worker 89.
 
+Worker 92 keeps worker 91's UDP behavior. Once the phone acknowledges new HEVC video on the relay, the host can send up to three more pictures at 45 ms intervals during a feedback pause. It keeps the relay's 36 KB and ten-picture limits. Compare with worker 91.
+
 All workers use the same view-only motion library as the Lab. The self-check sends encrypted dummy data over loopback and skips the clean intervals. It does not launch a station or measure Android rendering.
 
 ## Compare

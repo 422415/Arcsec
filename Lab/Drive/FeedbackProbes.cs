@@ -14,4 +14,11 @@ internal static class FeedbackProbes
         pending >= 5 && pending < DirectVideo.Window - DirectVideo.RepairWindow - 1 &&
         probes < 9 && oldestMs + IntervalMs <= 800 &&
         withProbe <= Math.Min(192 * 1024, Math.Max(64 * 1024, mbps * 125 * 300));
+
+    // Once the phone has acknowledged new relay video, bridge a short
+    // feedback pause without exceeding the relay's byte or picture cap.
+    internal const int RelayIntervalMs = 45;
+    internal static bool RelayAllowed(uint pending, int probes, double oldestMs, long withProbe, double mbps) =>
+        mbps is >= 1 and <= 5 && pending is >= 3 and < 10 && probes < 3 &&
+        oldestMs + RelayIntervalMs <= 350 && withProbe <= Math.Min(36_000, mbps * 125 * 180);
 }
