@@ -129,6 +129,10 @@ final class Diagnostics {
         return timelyRun>=3 && liveRelay(since,now);
     }
 
+    synchronized boolean pacedPairSince(long since,long now){
+        return timelyRun>=2 && priorRelayPulse>since && liveRelay(since,now);
+    }
+
     synchronized boolean relayLagging(long since,long now,boolean confirmedHole){
         // A confirmed hole can be due before the next 50 ms probe. Accept
         // a timely pulse just before the gap, still subject to the 65 ms cap.

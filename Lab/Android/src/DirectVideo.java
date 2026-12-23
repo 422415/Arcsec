@@ -32,7 +32,7 @@ final class DirectVideo implements Closeable {
     private final SecretKeySpec videoKey;
     final String route;
     int repairs, recovered, receiptRepeats;
-    boolean fastRepair,hevc,checkStalledRelay,quickHandoff;
+    boolean fastRepair,hevc,checkStalledRelay,quickHandoff,pairedPulseHandoff;
     private boolean returning;
     int wholeRequests,copyRequests,copyWins,copyDeferrals,aheadRequests,aheadReady;
     int selective,refreshRequests,restarts,abandoned,reused,handoffWins;
@@ -953,7 +953,11 @@ final class DirectVideo implements Closeable {
     }
 
     boolean relayReadyAfterSilence(long lastUdp,long now,boolean byProgress){
-        return now>=relayCheckAt(lastUdp,byProgress) && probes.recoveredRelay(lastUdp,now);
+        if(now<relayCheckAt(lastUdp,byProgress))return false;
+        // After a prolonged outage two consecutive timely pulses inside
+        // the gap can establish recovery without waiting for a third.
+        return probes.recoveredRelay(lastUdp,now) || (pairedPulseHandoff && byProgress &&
+                now-lastUdp>=160_000_000L && probes.pacedPairSince(lastUdp,now));
     }
 
     byte[] read(int next,LanSession session) throws IOException {

@@ -45,6 +45,7 @@ public final class RendererService extends Service {
             session.creditDirectPictures=session.earlyHandoff && RendererBuild.CODE>=770;
             session.quickHandoff=session.earlyHandoff && RendererBuild.CODE>=800;
             session.timedHandoff=session.earlyHandoff && RendererBuild.CODE>=820;
+            session.pairedPulseHandoff=session.earlyHandoff && RendererBuild.CODE>=830;
             if(RendererBuild.BUNDLED || address.startsWith("lab:"))
                 session.log.event((RendererBuild.BUNDLED?"Built-in":"Renderer "+RendererBuild.CODE)+" profile "+profile);
             refresh=period;
