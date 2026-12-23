@@ -939,9 +939,9 @@ final class DirectVideo implements Closeable {
     // A tagged backup can fill several decode slots without any new UDP.
     // Measure silence across those copies, but only switch to a relay that
     // kept delivering paced pulses during the gap.
-    boolean relayReadyAfterSilence(long lastUdp,long now,boolean byProgress){
+    long relayCheckAt(long lastUdp,boolean byProgress){
         if(lastUdp==0 || framePeriod==0 || framePeriod>20_000_000L || roundTrip==0 ||
-                probes==null)return false;
+                probes==null)return Long.MAX_VALUE;
         // On a proven relay, wait for two 50 ms probe periods or two UDP
         // round trips and a frame, whichever is longer. Every new
         // authenticated fragment starts that wait again.
@@ -949,7 +949,11 @@ final class DirectVideo implements Closeable {
                 Math.max(140_000_000L,2*roundTrip+2*framePeriod);
         if(quickHandoff && byProgress && roundTrip<=50_000_000L)
             grace=Math.max(80_000_000L,2*roundTrip);
-        return now-lastUdp>=grace && probes.recoveredRelay(lastUdp,now);
+        return lastUdp+grace;
+    }
+
+    boolean relayReadyAfterSilence(long lastUdp,long now,boolean byProgress){
+        return now>=relayCheckAt(lastUdp,byProgress) && probes.recoveredRelay(lastUdp,now);
     }
 
     byte[] read(int next,LanSession session) throws IOException {
@@ -1013,9 +1017,15 @@ final class DirectVideo implements Closeable {
                 // A lone unfinished head can be stranded by a route outage.
                 // Later pictures still take the ordered repair path.
                 if(session.earlyHandoff && next>1 && moving && hevc &&
-                        (pending.isEmpty() || (session.progressHandoff && picture!=null && pending.size()==1)) &&
-                        relayReadyAfterSilence(lastValidUdp,now,session.progressHandoff))
-                    return null;
+                        (pending.isEmpty() || (session.progressHandoff && picture!=null && pending.size()==1))){
+                    if(relayReadyAfterSilence(lastValidUdp,now,session.progressHandoff))return null;
+                    // Wake at the grace deadline. If the relay is still stale
+                    // then, resume normal polling until its pulses recover.
+                    if(session.timedHandoff){
+                        long checkAt=relayCheckAt(lastValidUdp,session.progressHandoff);
+                        if(checkAt>now)wake=Math.min(wake,checkAt);
+                    }
+                }
                 // Do not add a speculative retransmission when both routes
                 // are quiet. Keep sending receipts and repairing known holes.
                 boolean quiet=moving && newest<next && probes!=null && waiting>=70_000_000L &&
