@@ -40,6 +40,8 @@ internal sealed class DriveReplay
     readonly Queue<byte[]> held = new();
     long origin;
     int seen, queued, dropped, waits, overflow, released;
+    int stopAge;
+    string byteStop = "";
     Task drain = Task.CompletedTask;
     bool draining;
 
@@ -122,6 +124,13 @@ internal sealed class DriveReplay
             await Task.Delay((int)remaining, stop);
     }
 
+    internal void ByteStop(uint frame, int age, long projected, long budget)
+    {
+        if (age <= stopAge) return;
+        stopAge = age;
+        byteStop = $" byteStop={frame}/{age}/{projected}/{budget}";
+    }
+
     internal void Record()
     {
         var root = Directory.GetParent(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
@@ -129,7 +138,7 @@ internal sealed class DriveReplay
         var host = root.GetDirectories("reports").Single().GetFiles("???.host").MaxBy(f => f.Name);
         if (host == null || File.ReadAllText(host.FullName).Trim() != FileVersionInfo.GetVersionInfo(Environment.ProcessPath!).ProductVersion) return;
         string line = $"drive=v1 base={DriveBase.Number} ms={Millis} mask={seen:X}/{(1 << windows.Length)-1:X} " +
-                      $"queued={queued} released={released} overflow={overflow} dropped={dropped} waits={waits}";
+                      $"queued={queued} released={released} overflow={overflow} dropped={dropped} waits={waits}{byteStop}";
         File.WriteAllText(Path.ChangeExtension(host.FullName, ".drive"), line);
     }
 
@@ -149,6 +158,8 @@ internal sealed class DriveReplay
             FeedbackProbes.Allowed(17, 11, 700, 54_000, 1.75, true) ||
             FeedbackProbes.Allowed(16, 11, 740, 54_000, 1.75, true))
             throw new InvalidDataException("Spare direct slots must preserve repair space and age limit");
+        if (FeedbackProbes.Remaining(20, 60, 13.2) != 7 || FeedbackProbes.Remaining(40, 60, 32) != 24)
+            throw new InvalidDataException("Credit elapsed time up to one frame before starting the probe timer");
         if (!FeedbackProbes.RelayAllowed(5, 0, 100, 28_000, 3) ||
             FeedbackProbes.RelayAllowed(6, 1, 145, 37_000, 3) ||
             FeedbackProbes.RelayAllowed(8, 3, 235, 35_000, 3) ||

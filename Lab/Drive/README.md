@@ -27,6 +27,8 @@ Worker 93 lets those spaced sends use up to 180 ms of video at the target bitrat
 
 Worker 94 allows up to three more spaced UDP pictures when a small initial group leaves room. It keeps the 17 outstanding picture limit, byte budget, 800 ms age limit and repair reserve. Compare with worker 93.
 
+Worker 95 uses worker 93's limits. On an established 60 fps HEVC path it counts up to one elapsed frame toward the first 20 and 40 ms UDP probe timers. Later probes still wait 65 ms. If only the byte budget blocked a spaced picture, the optional byteStop field records the attempt with the oldest pending picture. The four numbers give the next frame number, pending age in ms, projected bytes and byte limit.
+
 All workers use the same view-only motion library as the Lab. The self-check sends encrypted dummy data over loopback and skips the clean intervals. It does not launch a station or measure Android rendering.
 
 ## Compare
