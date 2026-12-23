@@ -25,6 +25,8 @@ Worker 92 keeps worker 91's UDP behavior. Once the phone acknowledges new HEVC v
 
 Worker 93 lets those spaced sends use up to 180 ms of video at the target bitrate, capped at 60 KB including outstanding pictures. The ordinary relay window stays at 36 KB or less. Compare with worker 92.
 
+Worker 94 allows up to three more spaced UDP pictures when a small initial group leaves room. It keeps the 17 outstanding picture limit, byte budget, 800 ms age limit and repair reserve. Compare with worker 93.
+
 All workers use the same view-only motion library as the Lab. The self-check sends encrypted dummy data over loopback and skips the clean intervals. It does not launch a station or measure Android rendering.
 
 ## Compare

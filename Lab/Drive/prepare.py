@@ -17,6 +17,7 @@ senders = {
 senders[91] = senders[82]  # Control plus bounded HEVC successors on delayed feedback.
 senders[92] = senders[82]  # Keep 91 on UDP and cover established relay playback too.
 senders[93] = senders[82]  # Reserve room for the spaced relay pictures.
+senders[94] = senders[82]  # Use spare direct slots on long feedback stalls.
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("base", type=int, choices=senders)
 parser.add_argument("--repo", type=Path, default=lab.parent)
@@ -48,27 +49,28 @@ hooks = {
     ],
 }
 
-if args.base in (91, 92, 93):
+if args.base in (91, 92, 93, 94):
     marker = "bool quietRepeat = received == repeatThrough && oldest >= 150;"
     hooks["Session.cs"].append((marker, marker + """
                         if (!directProbe && motion && healthyBeforeGap && Video is not null &&
                             currentCodec == FrameCodec.Hevc420 && received > replacedThrough &&
                             received != repeatThrough && received > stallProbeThrough &&
-                            FeedbackProbes.Allowed(Pending, extraPictures, oldest, withProbe, targetMbps) &&
+                            FeedbackProbes.Allowed(Pending, extraPictures, oldest, withProbe, targetMbps,
+                                useSpareSlots: DriveBase.Number == 94) &&
                             Video.BufferedAfter(received) == 0)
                         {
                             directProbe = probeGroup = true;
                             probeMs = FeedbackProbes.IntervalMs;
                         }"""))
 
-if args.base in (92, 93):
+if args.base in (92, 93, 94):
     marker = "bool directProbe = (!full || probeAge || probeGroup) && Video is not null &&"
     hooks["Session.cs"].append((marker, """if (!relayProbe && motion && Video is null && suspended is not null &&
                             currentCodec == FrameCodec.Hevc420 && firstRelay > 1 && received >= firstRelay &&
                             received > startupThrough && received > replacedThrough && received != repeatThrough &&
                             progressAt != 0 && feedback < delayLimit &&
                             FeedbackProbes.RelayAllowed(Pending, extraPictures, oldest, withProbe, targetMbps,
-                                reserve: DriveBase.Number == 93))
+                                reserve: DriveBase.Number is 93 or 94))
                         {
                             relayProbe = true;
                             probeMs = FeedbackProbes.RelayIntervalMs;
