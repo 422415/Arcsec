@@ -32,7 +32,7 @@ final class DirectVideo implements Closeable {
     private final SecretKeySpec videoKey;
     final String route;
     int repairs, recovered, receiptRepeats;
-    boolean fastRepair,hevc,checkStalledRelay;
+    boolean fastRepair,hevc,checkStalledRelay,quickHandoff;
     private boolean returning;
     int wholeRequests,copyRequests,copyWins,copyDeferrals,aheadRequests,aheadReady;
     int selective,refreshRequests,restarts,abandoned,reused,handoffWins;
@@ -929,6 +929,13 @@ final class DirectVideo implements Closeable {
         return null;
     }
 
+    // At 60 fps a 50 ms ACK takes three frames. Allow one more in flight.
+    // A deeper queue can mean the PC is waiting for receipts on both routes.
+    static boolean lightBacklog(byte[] timing){
+        int ack=timing[11]&255;
+        return ack>0 && ack<=50 && (timing[10]&31)<=4;
+    }
+
     // A tagged backup can fill several decode slots without any new UDP.
     // Measure silence across those copies, but only switch to a relay that
     // kept delivering paced pulses during the gap.
@@ -940,6 +947,8 @@ final class DirectVideo implements Closeable {
         // authenticated fragment starts that wait again.
         long grace=byProgress?Math.max(100_000_000L,2*roundTrip+framePeriod):
                 Math.max(140_000_000L,2*roundTrip+2*framePeriod);
+        if(quickHandoff && byProgress && roundTrip<=50_000_000L)
+            grace=Math.max(80_000_000L,2*roundTrip);
         return now-lastUdp>=grace && probes.recoveredRelay(lastUdp,now);
     }
 

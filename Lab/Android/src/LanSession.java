@@ -51,7 +51,7 @@ final class LanSession implements Closeable {
     private static final long UNUSED_COPY_PAUSE=60_000_000_000L;
     private long backupBackoff,nextBackupProbe;
     boolean spaceUnusedCopies,fasterSettle,skipRelayCopies,fastRefresh,earlyHandoff,settleRelay,progressHandoff,settleRepairs;
-    boolean checkStalledRelay,creditDirectPictures;
+    boolean checkStalledRelay,creditDirectPictures,quickHandoff;
     int skippedCopyRequests;
 
     void configureTrial(int profile,boolean savedRenderer,boolean refreshTrial){
@@ -827,6 +827,7 @@ final class LanSession implements Closeable {
         }
         if(picture.udp && !onRelay){
             path.hevc=picture.hevc;
+            path.quickHandoff=quickHandoff && timing && DirectVideo.lightBacklog(picture.timing);
             if(timing)path.feedback(picture.fps,picture.timing[11]&255);
             path.arrived(number,extended && log.sharedPause(picture.arrived,path.timing));
         }
