@@ -12,6 +12,10 @@ internal static class FeedbackProbes
     internal static int Remaining(int interval, int fps, double elapsedMs) =>
         Math.Max(0, interval - Math.Clamp((int)elapsedMs, 0, 1000 / fps));
 
+    // Schedule one final timer tick at the deadline, even for a sub-frame wait.
+    internal static TimeSpan? Tick(TimeSpan due, TimeSpan cadence, TimeSpan deadline, bool precise) =>
+        due < deadline ? due : precise && due - cadence < deadline ? deadline : null;
+
     // Count the ordinary probes too. Leave a repair batch and a refresh
     // slot in history and price the next picture against the stall budget.
     internal static bool Allowed(uint pending, int probes, double oldestMs, long withProbe, double mbps,

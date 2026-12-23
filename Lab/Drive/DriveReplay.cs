@@ -160,6 +160,13 @@ internal sealed class DriveReplay
             throw new InvalidDataException("Spare direct slots must preserve repair space and age limit");
         if (FeedbackProbes.Remaining(20, 60, 13.2) != 7 || FeedbackProbes.Remaining(40, 60, 32) != 24)
             throw new InvalidDataException("Credit elapsed time up to one frame before starting the probe timer");
+        var frame = TimeSpan.FromSeconds(1.0 / 60);
+        var deadline = TimeSpan.FromMilliseconds(65);
+        if (FeedbackProbes.Tick(4 * frame, frame, deadline, true) != deadline ||
+            FeedbackProbes.Tick(5 * frame, frame, deadline, true) != null ||
+            FeedbackProbes.Tick(4 * frame, frame, deadline, false) != null ||
+            FeedbackProbes.Tick(frame, frame, TimeSpan.FromMilliseconds(7), true) != TimeSpan.FromMilliseconds(7))
+            throw new InvalidDataException("Finish a timed probe once, at its exact deadline");
         if (!FeedbackProbes.RelayAllowed(5, 0, 100, 28_000, 3) ||
             FeedbackProbes.RelayAllowed(6, 1, 145, 37_000, 3) ||
             FeedbackProbes.RelayAllowed(8, 3, 235, 35_000, 3) ||
