@@ -85,7 +85,17 @@ public class CheckNight {
         log.rendered(next/1000+150_000,next+157_999_994L,8_333_333L);
         if(!log.report().contains("gaps >=45.8 / >=95.8 ms 3 / 2,") ||
            !log.report().contains("gaps >=50 / >=100 ms 2 / 1,"))throw new AssertionError("Refresh rounding");
-        System.out.println("PASS skipped head, in-order wait, Surface gap excess and 120 Hz rounding");
+        Diagnostics sample=new Diagnostics();
+        for(int i=0;i<=7200;i++){
+            long pts=first+i*1_000_000_000L/60;
+            sample.rendered(pts/1000,pts+8_000_000L,8_333_333L);
+        }
+        long later=first+121_000_000_000L;
+        sample.rendered(later/1000,later+8_000_000L,8_333_333L);
+        String timed=sample.report();
+        if(!timed.contains("First 120 s Surface 120.000 s, 7201 callbacks, 60.000 fps, gaps >=50 / >=100 / >=250 ms 0 / 0 / 0, max 16.7 ms, excess beyond 100 ms 0.0 ms, p95 8 ms") ||
+           !timed.contains("gaps >=50 / >=100 ms 1 / 1, max 1000.0 ms"))throw new AssertionError(timed);
+        System.out.println("PASS skipped head, in-order wait, Surface gap excess, 120 Hz rounding and fixed sample");
     }
     static void checkRendererSetup()throws IOException{
         String local="android.permission.ACCESS_LOCAL_NETWORK";

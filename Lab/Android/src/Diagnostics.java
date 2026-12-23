@@ -23,6 +23,10 @@ final class Diagnostics {
     private int records,matched,near50,near100,keys,delayedRefresh;
     private long excessNs,worstComplete;
     private int renders,renderStalls,renderLongStalls,at60,at120;
+    private static final long SAMPLE_NS=120_000_000_000L;
+    private record Sample(long elapsed,int callbacks,int gaps50,int gaps100,int gaps250,long worst,long excess,String p95){}
+    private Sample firstSample;
+    private int freezes;
     private long firstRender,lastRender,lastPts,renderGap,refresh;
     private int udpPictures,repairRounds,recovered,receiptRepeats,gaps50,gaps100;
     private int wholeRequests,copyRequests,copyWins,copyDeferrals;
@@ -401,6 +405,7 @@ final class Diagnostics {
             }
             if(gap>=95_800_000L)near100++;
             if(gap>=50_000_000L)renderStalls++;
+            if(gap>=250_000_000L)freezes++;
             if(gap>=100_000_000L){
                 renderLongStalls++;
                 excessNs+=gap-100_000_000L;
@@ -414,10 +419,13 @@ final class Diagnostics {
         if(Math.abs(refresh-16_666_667L)<500_000L)at60++;
         else if(Math.abs(refresh-8_333_333L)<100_000L)at120++;
         renderMs[(int)Math.min(500,(ns-ptsUs*1000+500_000L)/1_000_000L)]++;
+        // Include the complete gap crossing the boundary, even if the round continues for five minutes.
+        if(firstSample==null && ns-firstRender>=SAMPLE_NS)
+            firstSample=new Sample(ns-firstRender,renders,renderStalls,renderLongStalls,freezes,renderGap,excessNs,renderPercentile(95));
     }
 
     synchronized boolean earlySample(){
-        return lastRender-firstRender>=120_000_000_000L && (renderGap>=500_000_000L || renderLongStalls>=12);
+        return lastRender-firstRender>=SAMPLE_NS && (renderGap>=500_000_000L || renderLongStalls>=12);
     }
 
     synchronized String liveRender(){
@@ -550,6 +558,13 @@ final class Diagnostics {
         if(renders>1)out.append(String.format(Locale.US,
                 "Surface gaps >=45.8 / >=95.8 ms %d / %d, excess beyond 100 ms total %.1f ms, %.1f ms/min\n",
                 near50,near100,excessNs*1e-6,60_000.0*excessNs/(lastRender-firstRender)));
+        if(firstSample!=null){
+            Sample s=firstSample;
+            out.append(String.format(Locale.US,
+                "First 120 s Surface %.3f s, %d callbacks, %.3f fps, gaps >=50 / >=100 / >=250 ms %d / %d / %d, max %.1f ms, excess beyond 100 ms %.1f ms, p95 %s ms\n",
+                s.elapsed()*1e-9,s.callbacks(),(s.callbacks()-1)*1e9/s.elapsed(),s.gaps50(),s.gaps100(),s.gaps250(),
+                s.worst()*1e-6,s.excess()*1e-6,s.p95()));
+        }
         if(matched>0)out.append(String.format(Locale.US,
                 "UDP complete to Surface p50 / p95 / max ms %s / %s / %.1f, matched %d callbacks\n",
                 percentile(completeMs,matched,50),percentile(completeMs,matched,95),worstComplete*1e-6,matched));
