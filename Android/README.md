@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use Arcsec 0.52.0 with the Windows 0.65.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use Arcsec 0.53.0 with the Windows 0.65.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.52.0 over versions 0.1.1 through 0.51.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.53.0 over versions 0.1.1 through 0.52.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -72,12 +72,14 @@ When the paired PC allows control, tap **Controls** to show the toolbar. Hold **
 | Action | Gesture |
 | --- | --- |
 | Click or double-click | Tap once or twice. |
-| Right-click | Hold until the long press registers, then lift. |
+| Right-click | Tap with two fingers. Place the first finger on the target. You can also hold with one finger, then lift. |
 | Drag an item or select text | Hold, move your finger, then lift. |
 | Scroll a page | Swipe vertically with two fingers over the page at any zoom. At **Fit**, a one-finger swipe also scrolls. |
 | Type or use a shortcut | Tap **Keyboard** on the toolbar. Tap **Alt+Tab** directly, or select **Ctrl**, **Alt** or **Shift** before the next key. Tap a selected modifier again to cancel it. |
 
-Swipe the keyboard row sideways for arrows, editing keys, **PgUp**, **PgDn** and **F1–F11**. Typing uses a US PC layout. **Done** or Back closes the keyboard. On an attached keyboard, **F12** releases held buttons and keys. The dot follows the PC cursor. Leaving Arcsec closes the session.
+Tap the text field, then choose **Controls → Keyboard**. The viewer zooms to at least 2× the original fit around your last tap. If the tap is outside the view or you haven't tapped yet, it uses the visible PC pointer or the center of the screen. You can pinch and pan while typing. **Done** or Back restores your previous view. The viewer cannot track the text caret when you change fields with Tab.
+
+Swipe the keyboard row sideways for arrows, editing keys, **PgUp**, **PgDn** and **F1–F11**. Typing uses a US PC layout. On an attached keyboard, **F12** releases held buttons and keys. The dot follows the PC cursor. Leaving Arcsec closes the session.
 
 The viewer defaults to H.264. To compare codecs, play the same minute of motion twice with **Prefer HEVC 4:2:0** off and then on. Reconnect after changing the setting. Check **Stats** for the actual decoder. Automatic quality keeps HEVC across network interruptions. If the HEVC encoder fails, Windows can switch to H.264. Windows can also fall back to JPEG if hardware encoding fails. If HEVC fails on your phone, clear the preference. Video uses MediaCodec directly on a SurfaceView.
 
