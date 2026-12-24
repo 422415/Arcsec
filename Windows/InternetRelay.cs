@@ -1,70 +1,64 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text.RegularExpressions;
-using Renci.SshNet;
-using Renci.SshNet.Common;
 
 namespace Arcsec;
 
-// A temporary transport for the Internet TLS listener. There is never a
-// forward to the LAN listener, a configurable target or a user SSH identity.
+// The transport forwards a single iroh stream per connection to this dedicated
+// loopback port. The same TLS checks run for every connection and reconnect.
 internal sealed class InternetRelay : IAsyncDisposable
 {
-    private const string Service = "free.pinggy.io";
-    // Published at https://pinggy.io/ (SSH host key fingerprint).
-    private const string HostKey = "nFd5rfJMGuZXvfeRzJ/BtT3TfksAxTWMajcrHRcI7AM";
-    private readonly CancellationTokenSource ended = new(TimeSpan.FromMinutes(60));
-    private SshClient? client;
-    private ForwardedPortRemote? port;
-    private ShellStream? announcements;
-    public CancellationToken Ended => ended.Token;
+    [DllImport("arcsec_net", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int arcsec_host(byte[] seed, byte[] access, ushort port, [Out] byte[] id);
+    [DllImport("arcsec_net", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void arcsec_stop();
 
-    public async Task<IPEndPoint> StartAsync(TcpListener listener, CancellationToken cancel)
+    public TcpListener Listener { get; } = new(IPAddress.Loopback, 0);
+    public byte[] Ticket { get; } = new byte[48];
+    public string Code => "ARC2." + Convert.ToBase64String(Ticket).Replace('+', '-').Replace('/', '_');
+    private bool started;
+
+    public async Task StartAsync(byte[] secret)
     {
-        if (listener.LocalEndpoint is not IPEndPoint local || !local.Address.Equals(IPAddress.Loopback))
-            throw new InvalidOperationException("Internet mode needs a dedicated loopback listener.");
-        using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancel, Ended);
-        startup.CancelAfter(TimeSpan.FromSeconds(20));
-        var token = startup.Token;
-        var service = (await Dns.GetHostAddressesAsync(Service, AddressFamily.InterNetwork, token)
-            .ConfigureAwait(false)).FirstOrDefault() ?? throw new IOException("The Internet relay is unavailable.");
-        var ssh = client = new SshClient(service.ToString(), 443, "tcp", "");
-        ssh.ConnectionInfo.Timeout = TimeSpan.FromSeconds(7);
-        ssh.KeepAliveInterval = TimeSpan.FromSeconds(20);
-        ssh.HostKeyReceived += (_, e) => e.CanTrust =
-            Convert.ToBase64String(SHA256.HashData(e.HostKey)).TrimEnd('=') == HostKey;
-        ssh.ErrorOccurred += RelayFailed;
-        await ssh.ConnectAsync(token).ConfigureAwait(false);
-        port = new ForwardedPortRemote(IPAddress.Loopback, 0, IPAddress.Loopback, (uint)local.Port);
-        ssh.AddForwardedPort(port);
-        port.Start();
-        // Pinggy announces the external port separately from the SSH channel port.
-        // No terminal, interactive commands or relay-provided log text reach the UI.
-        announcements = ssh.CreateShellStreamNoTerminal(4096);
-        announcements.Closed += RelayFailed;
-        for (int i = 0; i < 16; i++)
+        if (secret.Length != 48) throw new InvalidDataException("Disable Internet and enable it again to reset this PC’s code.");
+        Listener.Server.ExclusiveAddressUse = true;
+        Listener.Start(2);
+        ushort port = (ushort)((IPEndPoint)Listener.LocalEndpoint).Port;
+        var id = new byte[32];
+        try
         {
-            token.ThrowIfCancellationRequested();
-            var line = announcements.ReadLine(TimeSpan.FromSeconds(5));
-            if (line is null) break;
-            var match = Regex.Match(line, @"tcp://[a-z0-9.-]+\.pinggy(?:-free)?\.link:([0-9]{1,5})\b",
-                RegexOptions.NonBacktracking);
-            if (match.Success && ushort.TryParse(match.Groups[1].Value, out ushort number) && number > 1023)
-                return new IPEndPoint(service, number);
+            if (await Task.Run(() => arcsec_host(secret[..32], secret[32..], port, id)) != 0)
+                throw new IOException("Could not start iroh. Check the Internet connection and restart sharing.");
+            started = true;
+            id.CopyTo(Ticket, 0);
+            secret.AsSpan(32).CopyTo(Ticket.AsSpan(32));
         }
-        throw new IOException("The Internet relay did not return a temporary address.");
+        catch (Exception e) when (e is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
+        {
+            throw new IOException("Keep the matching arcsec_net.dll next to Arcsec.exe.", e);
+        }
+        finally { CryptographicOperations.ZeroMemory(secret); }
     }
 
-    private void RelayFailed(object? sender, EventArgs args) => ended.Cancel();
+    // One viewer owns the display. Cancel and drain the other accept before
+    // starting a session so it cannot consume the next reconnect.
+    public async Task<(TcpListener Source, TcpClient Client)> AcceptAsync(TcpListener? lan, CancellationToken stop)
+    {
+        if (lan is null) return (Listener, await Listener.AcceptTcpClientAsync(stop));
+        using var race = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var local = lan.AcceptTcpClientAsync(race.Token).AsTask();
+        var remote = Listener.AcceptTcpClientAsync(race.Token).AsTask();
+        var first = await Task.WhenAny(local, remote);
+        race.Cancel();
+        try { (await (first == local ? remote : local)).Dispose(); }
+        catch (OperationCanceledException) when (race.IsCancellationRequested) { }
+        return (first == remote ? Listener : lan, await first);
+    }
 
     public async ValueTask DisposeAsync()
     {
-        if (announcements is not null) announcements.Closed -= RelayFailed;
-        if (client is not null) client.ErrorOccurred -= RelayFailed;
-        await Task.Run(() => {
-            try { announcements?.Dispose(); port?.Dispose(); }
-            finally { client?.Dispose(); ended.Dispose(); }
-        }).ConfigureAwait(false);
+        if (started) await Task.Run(arcsec_stop);
+        Listener.Stop();
     }
 }

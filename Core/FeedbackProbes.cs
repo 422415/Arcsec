@@ -1,0 +1,44 @@
+namespace Arcsec;
+
+// The last healthy ACK may be followed by a quiet return path while the
+// phone still receives video. Send spaced successors from the current
+// reference chain. A repeat or a selective receipt takes the repair path.
+internal static class FeedbackProbes
+{
+    internal const int IntervalMs = 65;
+
+    // A small starting window can still have just ten outstanding pictures
+    // after three probes. Keep the 40 ms cadence there without spending
+    // extra slots or extending the 300 ms horizon for short feedback gaps.
+    internal static int DirectInterval(uint pending, int probes, double oldestMs) =>
+        probes is 2 or 3 && pending <= 10 && oldestMs + IntervalMs <= 300
+            ? 40 : IntervalMs;
+
+    // The frame clock runs before WaitForRoom. Credit just that period.
+    // The room timer already subtracts time since the wait began.
+    internal static int Remaining(int interval, int fps, double elapsedMs) =>
+        Math.Max(0, interval - Math.Clamp((int)elapsedMs, 0, 1000 / fps));
+
+    // Count the ordinary probes too. Leave a repair batch and a refresh
+    // slot in history and price the next picture against the stall budget.
+    internal static bool Allowed(uint pending, int probes, double oldestMs, long withProbe, double mbps)
+    {
+        if (!(mbps is >= 1 and <= VideoAdaptation.InternetBitrateMbps &&
+              pending >= 5 && pending < DirectVideo.Window - DirectVideo.RepairWindow - 1 &&
+              probes < 9 && oldestMs + IntervalMs <= 800)) return false;
+        // The first 300 ms can fill the byte budget while there is still
+        // room for paced successors. Count only elapsed time at the target
+        // rate after that, without borrowing from the upcoming probe wait.
+        double budgetMs = Math.Clamp(oldestMs, 300, 450);
+        long budget = (long)Math.Min(192 * 1024, Math.Max(64 * 1024, mbps * 125 * budgetMs));
+        return withProbe <= budget;
+    }
+
+    // Once the phone has acknowledged new relay video, bridge a short
+    // feedback pause. Six frames at 3 Mbps can already occupy 37.5 KB.
+    // Only spaced successors can use the reserve, up to 180 ms of video.
+    internal const int RelayIntervalMs = 45;
+    internal static bool RelayAllowed(uint pending, int probes, double oldestMs, long withProbe, double mbps) =>
+        mbps is >= 1 and <= 5 && pending is >= 3 and < 10 && probes < 3 &&
+        oldestMs + RelayIntervalMs <= 350 && withProbe <= Math.Min(60_000, mbps * 125 * 180);
+}

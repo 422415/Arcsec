@@ -196,18 +196,31 @@ public final class ViewerActivity extends Activity {
         if(trusted)parent.addView(style.button("Internet",false,()->internet(name,ip)),fill());
     }
 
+    private String routeKey(String ip){
+        return "iroh."+hosts.getString(ip,"").split("\n",2)[1];
+    }
+
     private void internet(String name,String ip){
         boolean invited=ip==null;
         LinearLayout form=style.column();
         int pad=style.dp(22);form.setPadding(pad,pad/2,pad,0);
-        String help=invited?"Choose Invite over Internet on the PC. Paste the private invitation within 15 minutes for one view-only session. Only use invitations from someone you trust."
-                :"On "+name+", choose Stop sharing, then Try Internet. Enter its temporary address.";
-        form.addView(style.label(help+" The Pinggy relay can see network addresses and traffic volume.",15,DIM,false));
+        String stored=invited?null:options.getString(routeKey(ip),null);
+        String help=invited?"Paste the private invitation within 15 minutes for one view-only session."
+            :stored!=null?"Connect to "+name+" using the saved Internet setup."
+            :"Enable Internet in Arcsec on "+name+". Connect once on the same LAN to save it automatically, or paste the PC’s setup code here once.";
+        form.addView(style.label(help+" iroh relays can see addresses and traffic volume.",15,DIM,false));
         EditText endpoint=new EditText(this);
-        endpoint.setHint(invited?"Paste Internet invitation":"Address and port");
+        endpoint.setHint(invited?"Paste Internet invitation":"Paste Internet setup code");
         endpoint.setSingleLine();
-        endpoint.setInputType(InputType.TYPE_CLASS_TEXT|(invited?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_VARIATION_URI));
+        endpoint.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         endpoint.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        if(stored!=null){
+            endpoint.setVisibility(View.GONE);
+            form.addView(style.button("Use a new setup code",false,()->{
+                endpoint.setVisibility(View.VISIBLE);
+                endpoint.requestFocus();
+            }),fill());
+        }
         form.addView(endpoint,fill());
         CheckBox feedback=new CheckBox(this);
         feedback.setText("Try direct encrypted video. Both devices check their addresses with Cloudflare STUN and share them with each other.");
@@ -233,7 +246,9 @@ public final class ViewerActivity extends Activity {
                 }
             }
         }
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Connect over the Internet").setView(form)
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(form);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Connect over the Internet").setView(scroll)
             .setNegativeButton("Cancel",null).setPositiveButton("Connect",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(!active || current!=null)return;
@@ -244,7 +259,8 @@ public final class ViewerActivity extends Activity {
                     current=new Attempt(null,null,name,parts[1],null,parts[0]);
                     endpoint.getText().clear();
                 }else{
-                    LanSession.relayAddress(destination);
+                    if(destination.isEmpty() && stored!=null)destination=stored;
+                    InternetPeer.decode(destination);
                     String saved=hosts.getString(ip,null);
                     if(saved==null)throw new IOException("Use an Internet invitation for an unsaved PC.");
                     byte[] pin=Base64.getDecoder().decode(saved.split("\n",2)[1]);
@@ -264,7 +280,7 @@ public final class ViewerActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Forget "+name+"?")
             .setMessage("This phone will forget the PC’s certificate. To pair again, forget this viewer on the PC too.")
             .setNegativeButton("Cancel",null)
-            .setPositiveButton("Forget PC",(d,w)->{hosts.edit().remove(ip).apply();savedRows();discover();}).show();
+            .setPositiveButton("Forget PC",(d,w)->{options.edit().remove(routeKey(ip)).apply();hosts.edit().remove(ip).apply();savedRows();discover();}).show();
     }
     private void stopDiscovery(){
         if(discovery!=null){discovery.stop();discovery=null;}
@@ -391,7 +407,7 @@ public final class ViewerActivity extends Activity {
                     invitation!=null?"One-time invitation":pin==null?"Nearby pairing":"Saved connection");
             LinearLayout body=screen();brand(body);style.space(body,36);
             body.addView(style.label(name,25,INK,true));style.space(body,5);
-            body.addView(style.label(relay!=null?"Internet · Pinggy":host.getHostAddress(),15,DIM,false));
+            body.addView(style.label(relay!=null?"Internet · iroh":host.getHostAddress(),15,DIM,false));
             style.space(body,24);
             progress=style.label(retry?"Connection interrupted. Reconnecting…":"Connecting securely…",17,INK,true);body.addView(progress,fill());
             options=style.column();body.addView(options,fill());
@@ -426,6 +442,7 @@ public final class ViewerActivity extends Activity {
                 if(pin!=null || invitation!=null)runOnUiThread(()->{
                     if(current==this && !retry)progress.setText("Connecting… Check the PC if it asks for approval.");
                 });
+                if(relay!=null)session.log.event("Connecting to PC through iroh");
                 byte[] fingerprint=relay==null?link.connect(local,host,LanSession.PORT,invitation,pin,key,this::confirm)
                         :invitation!=null?link.connectInternetInvitation(relay,invitation):link.connectInternet(relay,pin,key);
                 CompletableFuture<DesktopView> view=new CompletableFuture<>();
@@ -433,6 +450,9 @@ public final class ViewerActivity extends Activity {
                     if(current!=this)return;
                     if(invitation==null && pin==null)
                         hosts.edit().putString(host.getHostAddress(),name+"\n"+Base64.getEncoder().encodeToString(fingerprint)).apply();
+                    // A pasted code is saved only after the PC proves its existing pin.
+                    if(pin!=null && (relay!=null || session.internetCode!=null))
+                        ViewerActivity.this.options.edit().putString(routeKey(host.getHostAddress()),relay!=null?relay:session.internetCode).apply();
                     immersive(true);
                     desktop=new DesktopView(ViewerActivity.this,name,session,ViewerActivity.this::copyLogs,()->end(this,"Disconnected."),
                             ()->end(this,"Display closed. Reconnect to resume."));
@@ -478,7 +498,7 @@ public final class ViewerActivity extends Activity {
             if(e instanceof SocketTimeoutException || e instanceof SocketException || e instanceof EOFException){
                 if(watching)return e instanceof SocketTimeoutException?"Video stopped arriving. Check your connection and reconnect.":"The PC disconnected.";
                 if(relay!=null && invitation!=null)return "The invitation may have expired or been used. Ask the PC for a new Internet invitation.";
-                if(relay!=null)return "The Internet connection closed. Check the address and whether the one-hour preview is still open.";
+                if(relay!=null)return "The Internet connection closed. Check that the PC is sharing with Internet enabled.";
                 if(pin!=null)return session.savedConnectionFailure();
                 return "Could not connect. Start pairing or create a fresh invitation on the PC.";
             }

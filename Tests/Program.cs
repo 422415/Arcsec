@@ -72,7 +72,7 @@ using Arcsec;
     receipts.RequestRepair(0);
     for (uint id = 1; id <= 70; id++)
     {
-        receipts.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency * (id <= 60 ? 60 : 333) / 1000, FrameCodec.Hevc420);
+        receipts.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency * (id <= 60 ? 60 : 800) / 1000, FrameCodec.Hevc420);
         await media.SendAsync(new byte[12], new byte[1], 60, timeout.Token);
         receipts.RecordSize(6000);
         await peer.ReceiveAsync(timeout.Token);
@@ -555,7 +555,16 @@ using Arcsec;
         }
         return window;
     }
-    var stalledMotion = StalledWindow();
+    // The replay showed a working video path with a brief loss of feedback.
+    // Keep the decoder chain moving without retiring any missing pictures.
+    var pacedWindow = StalledWindow();
+    elapsed.Restart();
+    Check(!await pacedWindow.WaitForRoomAsync(tx, 60, 4.5, null, timeout.Token) && elapsed.ElapsedMilliseconds >= 55 &&
+        pacedWindow.LastRoomExit == Session.VideoReceipts.RoomExit.Probe && stallRefreshes == 0 &&
+        pacedWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60,
+        "a healthy path can send a budgeted successor without assuming a receipt");
+    // Beyond the 800 ms successor budget, the single recovery IDR remains available.
+    var stalledMotion = StalledWindow(ageMs: 800);
     elapsed.Restart();
     slot = stalledMotion.WaitForRoomAsync(tx, 60, 4.5, null, timeout.Token).AsTask();
     Check(!await slot.WaitAsync(TimeSpan.FromMilliseconds(700)) && elapsed.ElapsedMilliseconds is >= 100 and < 195 &&
@@ -580,7 +589,7 @@ using Arcsec;
     stalledMotion.Received(72, true);
     Check(!await slot && stalledMotion.LastRoomExit == Session.VideoReceipts.RoomExit.Ack,
         "real cumulative feedback drains the recovery probe");
-    var resumedWindow = StalledWindow();
+    var resumedWindow = StalledWindow(ageMs: 800);
     slot = resumedWindow.WaitForRoomAsync(tx, 60, 4.5, null, timeout.Token).AsTask();
     resumedWindow.Received(60, true);
     Check(!slot.IsCompleted, "duplicate feedback cannot accelerate a stall probe");
@@ -594,7 +603,7 @@ using Arcsec;
     partialWindow.Received(62, true);
     Check(!await slot && partialWindow.LastRoomExit == Session.VideoReceipts.RoomExit.Ack && stallRefreshes == 2,
         "a partial ACK at 4.5 Mb/s releases one budgeted successor without another probe");
-    var slowWindow = StalledWindow(feedbackMs: 110);
+    var slowWindow = StalledWindow(feedbackMs: 110, ageMs: 800);
     elapsed.Restart();
     Check(!await slowWindow.WaitForRoomAsync(tx, 60, 4.5, null, timeout.Token) && elapsed.ElapsedMilliseconds >= 180 &&
         stallRefreshes == 3, "a slow route retains the full HEVC recovery allowance");
@@ -625,15 +634,15 @@ using Arcsec;
     }
     elapsed.Restart();
     Check(!await probedWindow.WaitForRoomAsync(tx, 60, 4, null, timeout.Token) &&
-        elapsed.ElapsedMilliseconds is >= 65 and < 120 && stallRefreshes == 4 &&
-        probedWindow.LastRoomExit == Session.VideoReceipts.RoomExit.StallProbe &&
+        elapsed.ElapsedMilliseconds >= 55 && stallRefreshes == 3 &&
+        probedWindow.LastRoomExit == Session.VideoReceipts.RoomExit.Probe &&
         probedWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60,
-        "count both probe waits toward the HEVC refresh deadline without advancing the ACK");
-    var fullWindow = StalledWindow(feedbackMs: 55);
+        "extend a healthy motion group with a spaced successor while preserving the ACK");
+    var fullWindow = StalledWindow(feedbackMs: 55, ageMs: 800);
     await Task.Delay(65);
     elapsed.Restart();
     Check(!await fullWindow.WaitForRoomAsync(tx, 60, 4, null, timeout.Token) &&
-        elapsed.ElapsedMilliseconds is >= 65 and < 120 && stallRefreshes == 5 &&
+        elapsed.ElapsedMilliseconds is >= 65 and < 120 && stallRefreshes == 4 &&
         fullWindow.LastRoomExit == Session.VideoReceipts.RoomExit.StallProbe &&
         fullWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60,
         "credit ACK silence when the full HEVC window leaves no room for ordinary probes");
@@ -642,10 +651,10 @@ using Arcsec;
     elapsed.Restart();
     Check(!await reducedWindow.WaitForRoomAsync(tx, 44, 1, null, timeout.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(700)) &&
         elapsed.ElapsedMilliseconds >= 250 && reducedWindow.LastRoomExit == Session.VideoReceipts.RoomExit.Probe &&
-        reducedWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 64 && stallRefreshes == 5,
+        reducedWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 64 && stallRefreshes == 4,
         "probe a blocked low-rate HEVC window without forcing a keyframe or advancing the ACK");
     // 110 ms feedback and the last paced probe left thirteen pending on the bench.
-    var quietWindow = StalledWindow(feedbackMs: 110, pending: 13);
+    var quietWindow = StalledWindow(feedbackMs: 110, ageMs: 800, pending: 13);
     quietWindow.RequestRepair(0);
     slot = quietWindow.WaitForRoomAsync(tx, 60, 4, null, timeout.Token).AsTask();
     direct.RepeatedArrival!(60);
@@ -654,7 +663,7 @@ using Arcsec;
     direct.RepeatedArrival(59);
     Check(!slot.IsCompleted, "early, stale and decoder duplicates do not open a quiet window");
     direct.RepeatedArrival(60);
-    Check(!await slot.WaitAsync(TimeSpan.FromMilliseconds(75)) && stallRefreshes == 6 &&
+    Check(!await slot.WaitAsync(TimeSpan.FromMilliseconds(75)) && stallRefreshes == 5 &&
         quietWindow.LastRoomExit == Session.VideoReceipts.RoomExit.StallProbe &&
         quietWindow.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60 &&
         !quietWindow.RecentProgress, "a late arrival repeat spends only the reserved IDR, without advancing feedback");
@@ -666,7 +675,7 @@ using Arcsec;
     await Task.Delay(90, timeout.Token);
     Check(!slot.IsCompleted, "ordinary high-rate traffic keeps the original cap");
     direct.RepeatedArrival!(60);
-    Check(!await slot.WaitAsync(TimeSpan.FromMilliseconds(100)) && stallRefreshes == 7 &&
+    Check(!await slot.WaitAsync(TimeSpan.FromMilliseconds(100)) && stallRefreshes == 6 &&
         fastWindow.LastRoomExit == Session.VideoReceipts.RoomExit.StallProbe,
         "a confirmed high-rate stall retains room for one independent picture");
     var overBudget = StalledWindow(pictureBytes: 24_000);
@@ -675,7 +684,7 @@ using Arcsec;
     direct.RepeatedArrival!(60);
     slot = overBudget.WaitForRoomAsync(tx, 60, 10, null, timeout.Token).AsTask();
     await Task.Delay(20, timeout.Token);
-    Check(!slot.IsCompleted && stallRefreshes == 7, "a repeat cannot exceed the recovery budget");
+    Check(!slot.IsCompleted && stallRefreshes == 6, "a repeat cannot exceed the recovery budget");
     overBudget.Received(70, true);
     Check(!await slot, "real progress opens the high-rate window");
     Console.WriteLine("PASS bounded high-rate HEVC recovery after a repeated arrival");
@@ -949,7 +958,7 @@ using Arcsec;
         }
         elapsed.Restart();
         Check(!await gap.WaitForRoomAsync(tx, 60, rate, null, timeout.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(600))
-              && elapsed.ElapsedMilliseconds >= 250 && gap.LastRoomExit == Session.VideoReceipts.RoomExit.Probe &&
+              && elapsed.ElapsedMilliseconds is >= 65 and < 240 && gap.LastRoomExit == Session.VideoReceipts.RoomExit.Probe &&
               gap.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).ReceiptNumber == 60, "one spaced pre-ACK relay successor");
         gap.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
         gap.RecordSize(1200);

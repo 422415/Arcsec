@@ -93,7 +93,7 @@ public static class Session
         Func<bool>? confirmUnchanged = null, Func<Task<ReadOnlyMemory<byte>>>? stillText = null,
         Action? allowLargeHevc444 = null, NearbyPairing? nearby = null, Action<bool>? setHevc420 = null,
         bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null,
-        bool trialShortRefresh = false, Func<FramePointer?>? readCaret = null)
+        bool trialShortRefresh = false, Func<FramePointer?>? readCaret = null, TcpClient? acceptedClient = null, byte[]? internetTicket = null)
     {
         bool internetInvite = invitation is { IsInternet: true };
         if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
@@ -117,14 +117,20 @@ public static class Session
         else if (device?.PeerFingerprint?.Length != 32)
             throw new InvalidOperationException("Pair a viewer before waiting for connections without a code.");
 
+        if (internetTicket is not null && (internet || invitation is not null ||
+            device?.PeerFingerprint?.Length != 32 || internetTicket.Length != 48))
+            throw new InvalidOperationException("Only a saved LAN viewer can receive an Internet code.");
+        var setupProtocol = new SslApplicationProtocol("arcsec-saved/1");
         var credentials = SslStreamCertificateContext.Create(invitation?.Certificate ?? device!.Identity,
             additionalCertificates: null, offline: true);
         RemoteCertificateValidationCallback? validateViewer = device is null ? null
             : (_, certificate, _, _) => MatchesCertificate(certificate, device.PeerFingerprint);
 
-        while (true)
+        do
         {
-            using var client = await listener.AcceptTcpClientAsync(expired.Token);
+            using var client = acceptedClient ?? await listener.AcceptTcpClientAsync(expired.Token);
+            if (acceptedClient is not null && !bound.Equals(client.Client.LocalEndPoint))
+                throw new InvalidOperationException("Connection does not belong to the selected listener.");
             var peer = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
             if (internet ? !peer.Equals(IPAddress.Loopback)
                 : nearby is not null ? !NearbyPairing.SameNetwork(bound.Address, peer, nearby.PrefixLength)
@@ -148,6 +154,7 @@ public static class Session
                     ServerCertificateContext = credentials, EnabledSslProtocols = internet ? SslProtocols.Tls13 : Protocols,
                     AllowRenegotiation = false, AllowTlsResume = !internet && device is null,
                     ClientCertificateRequired = device is not null,
+                    ApplicationProtocols = internetTicket is null ? null : [setupProtocol],
                     CertificateChainPolicy = device is null ? null : PinnedChainPolicy()
                 }, handshake.Token);
                 if (device is not null && !tls.IsMutuallyAuthenticated)
@@ -205,6 +212,8 @@ public static class Session
             await tls.WriteAsync(new byte[] { accepted ? (byte)1 : (byte)0 }, stop);
             if (!accepted)
                 return;
+            if (internetTicket is not null && tls.NegotiatedApplicationProtocol == setupProtocol)
+                await tls.WriteAsync(internetTicket, stop);
             int viewerDrawsPointer = 0;
             using var direct = directRequested ? await DirectReceipts.OpenAsync(tls, directVideo, stop) : null;
             using var retry = directVideo && direct is null ? new DirectRetry() : null;
@@ -241,7 +250,7 @@ public static class Session
                     () => Volatile.Read(ref viewerDrawsPointer) != 0, receipts, videoDelivery, waitForFrame, waitForSource, confirmUnchanged, stillText, token),
                 Receive, stop);
             return;
-        }
+        } while (acceptedClient is null);
     }
 
     internal static async Task RunDuplexAsync(
@@ -937,6 +946,15 @@ public static class Session
                             ((replacedThrough == firstRelay - 1 && received < firstRelay &&
                               Pending is >= 1 and <= 5 && extraPictures < 3 && oldest + probeMs < 220) ||
                              (received >= firstRelay && sent == startupThrough && Pending is 1 or 2 && extraPictures == 0));
+                        if (!relayProbe && motion && Video is null && suspended is not null &&
+                            currentCodec == FrameCodec.Hevc420 && firstRelay > 1 && received >= firstRelay &&
+                            received > startupThrough && received > replacedThrough && received != repeatThrough &&
+                            progressAt != 0 && feedback < delayLimit &&
+                            FeedbackProbes.RelayAllowed(Pending, extraPictures, oldest, withProbe, targetMbps))
+                        {
+                            relayProbe = true;
+                            probeMs = FeedbackProbes.RelayIntervalMs;
+                        }
                         bool directProbe = (!full || probeAge || probeGroup) && Video is not null &&
                             extraPictures < (motion && !full ? 3 : 2) && sent - received < DirectVideo.Window - (motion ? 1 : 0);
                         // After the ordinary probes, a missing ACK can leave both
@@ -946,6 +964,17 @@ public static class Session
                         // Only a signed repeat after a stall can use extra room for
                         // the last in-flight picture and the 32 KiB IDR reserve.
                         bool quietRepeat = received == repeatThrough && oldest >= 150;
+                        if (!directProbe && motion && healthyBeforeGap && Video is not null &&
+                            currentCodec == FrameCodec.Hevc420 && received > replacedThrough &&
+                            received != repeatThrough && received > stallProbeThrough &&
+                            Video.BufferedAfter(received) == 0 &&
+                            FeedbackProbes.Allowed(Pending, extraPictures, oldest, withProbe, targetMbps))
+                        {
+                            directProbe = probeGroup = true;
+                            probeMs = fps == 60
+                                ? FeedbackProbes.DirectInterval(Pending, extraPictures, oldest)
+                                : FeedbackProbes.IntervalMs;
+                        }
                         int recoveryLimit = quietRepeat && targetMbps >= 7 ? 256 * 1024 : 192 * 1024;
                         // A longer baseline RTT can fill twelve slots before the
                         // two paced probes. Keep a full repair window in reserve.
@@ -986,7 +1015,13 @@ public static class Session
                             // Spend the same single IDR allowance immediately.
                             bool resumed = received > blockedAt.Value && RecentProgress && oldest >= 150;
                             int interval = (motion && !full || probeGroup || relayProbe) ? probeMs : 2 * probeMs;
-                            if (feedbackProbe) interval = 275;
+                            if (directProbe && probeGroup && motion && healthyBeforeGap && fps == 60 &&
+                                interval <= 40 && currentCodec == FrameCodec.Hevc420 && Pending >= 5 &&
+                                received > replacedThrough && received != repeatThrough && received > stallProbeThrough &&
+                                Video!.BufferedAfter(received) == 0)
+                                interval = FeedbackProbes.Remaining(interval, fps,
+                                    Stopwatch.GetElapsedTime(timestamps[sent % History], probeStart).TotalMilliseconds);
+                            if (feedbackProbe) interval = Video is null && firstRelay > 1 ? 75 : 275;
                             else if (stallProbe)
                             {
                                 // Give a previously clear route two feedback trips

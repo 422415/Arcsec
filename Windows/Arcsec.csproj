@@ -11,12 +11,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Arcsec</AssemblyName>
-    <Version>0.66.0</Version>
+    <Version>0.67.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <!-- Managed UI Automation for fields without a Win32 caret. -->
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <ProjectReference Include="../Core/Arcsec.Core.csproj" />
-    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+    <Content Include="../Transport/bin/arcsec_net.dll" Link="arcsec_net.dll" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 </Project>

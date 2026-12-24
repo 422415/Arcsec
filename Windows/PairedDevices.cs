@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
@@ -49,6 +50,7 @@ internal sealed class PairedDevices
         if (!Directory.Exists(folder)) return null;
         changes.Path = folder;
         changes.Filter = Path.GetFileName(path);
+        if (this == Viewer) changes.Filters.Add(Path.GetFileName(InternetFile));
         changes.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite;
         changes.Created += (_, _) => stop();
         changes.Changed += (_, _) => stop();
@@ -75,6 +77,7 @@ internal sealed class PairedDevices
     public void Save(IPAddress address, byte[] fingerprint)
     {
         Directory.CreateDirectory(Root);
+        if (this == Viewer) DisableInternet();
         var temp = Path.Combine(Root, $"{Guid.NewGuid():N}.tmp");
         try
         {
@@ -84,7 +87,30 @@ internal sealed class PairedDevices
         finally { File.Delete(temp); }
     }
 
-    public void Forget() => File.Delete(path);
+    // Keep the iroh identity private to this user and this pairing. The
+    // transport code never grants access in place of the saved TLS pin.
+    private static readonly string InternetFile = Path.Combine(Root, "internet.bin");
+    public static bool InternetEnabled => File.Exists(InternetFile);
+
+    public static void EnableInternet()
+    {
+        var viewer = Viewer.Read() ?? throw new InvalidOperationException("Pair a viewer first.");
+        var secret = RandomNumberGenerator.GetBytes(48);
+        File.WriteAllBytes(InternetFile, ProtectedData.Protect(
+            secret, viewer.Fingerprint, DataProtectionScope.CurrentUser));
+    }
+
+    public static byte[] InternetSecret(PairedDevice viewer) =>
+        ProtectedData.Unprotect(File.ReadAllBytes(InternetFile),
+            viewer.Fingerprint, DataProtectionScope.CurrentUser);
+
+    public static void DisableInternet() => File.Delete(InternetFile);
+
+    public void Forget()
+    {
+        File.Delete(path);
+        if (this == Viewer) DisableInternet();
+    }
 
     public static X509Certificate2 OpenIdentity()
     {

@@ -4,7 +4,7 @@ This is the [experimental Overnight Lab](Lab/README.md) branch. The [main branch
 
 Arcsec streams a Windows desktop to another PC or an Android phone. Android can view once using an Internet invitation, or pair on a trusted local network for repeat access. The Android viewer supports H.264 and HEVC, encrypted direct UDP video, and relay recovery. Automatic quality adjusts the stream as network conditions change.
 
-The current previews are **Windows 0.66.0** and **Android 0.54.0**. Update both to have the phone follow the Windows text caret when you type or press Tab. Existing Windows pairings and access settings carry over. On Android, install the update over your current viewer using the same signing key. See [touch controls and keyboard shortcuts](Android/README.md#while-watching).
+The current previews are **Windows 0.67.0** and **Android 0.55.0**. Update both to reconnect to a saved PC over the Internet using iroh. Existing Windows pairings and access settings carry over. On Android, install the update over your current viewer using the same signing key. See [touch controls and keyboard shortcuts](Android/README.md#while-watching).
 
 | Platform | Get started | Build |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ For streaming settings, see [Automatic video quality](#automatic-video-quality) 
 
 ## Connect two Windows PCs
 
-Extract the complete archive on both PCs and run `Arcsec.exe` as a standard user. Leave `ArcsecGpu.dll` and the `aji-video` folder beside the executable. This build is unsigned.
+Extract the complete archive on both PCs and run `Arcsec.exe` as a standard user. Leave `ArcsecGpu.dll` and `arcsec_net.dll` beside the executable. The optional libaji modes also require the `aji-video` folder. This build is unsigned.
 
 1. On the PC you want to see, choose **Share this PC**, check the screen and click **Start pairing**. The invitation lasts two minutes. If you have several network adapters, choose the correct local address under **More settings** first.
 2. On the PC in front of you, choose **Connect**. Select the other PC by name and click **Connect**. If its name does not appear, enter the private IP shown on the sharing PC instead.
@@ -35,23 +35,23 @@ Choose **Stop and forget viewer** to stop and remove the pairing on the host, or
 
 ## Connect an Android phone over the Internet
 
-**One-time viewing** works without a prior LAN connection. In Windows 0.66.0, stop any existing share, select the screen and quality, then choose **Invite over Internet**. Confirm only when ready to share. Send the full invitation privately. On Android 0.54.0, choose **Internet invitation** and paste it within 15 minutes. Anyone with the invitation can start one view without further approval. The session ends on disconnect, when the host stops sharing or locks, or one hour after opening the address. It grants no input and saves no device. A new connection requires a fresh invitation.
+**Saved PCs** use a persistent iroh identity. There is no temporary address to renew and Arcsec sets no time limit on a saved session.
 
-**Saved phone access** uses the pairing you set up on your private LAN.
+1. Pair the phone on the LAN if it is new. If Windows is already waiting for a viewer, choose **Stop sharing**. Check the selected display and quality, choose **Enable Internet** and confirm.
+2. On the saved phone, connect once over the LAN to collect the setup automatically. If you are away, choose **Copy Internet setup code** on Windows and privately send it to the paired phone. Under **Saved PCs**, select the PC’s **Internet** button, paste the full `ARC2.` code and tap **Connect**.
+3. For later sessions select **Internet** and **Connect**. The phone saves the setup after a successful connection. LAN access stays available. Leave Arcsec running on the unlocked host with sharing on. The saved viewing and input permissions still apply.
 
-1. On the host, choose **Stop sharing** if it is waiting for a LAN connection. Check the selected display and quality. Choose **Try Internet for 1 hour** and confirm. Keep Windows unlocked. During this preview, LAN connections to this host pause.
-2. On the phone, tap **Internet** under the saved PC. Enter the temporary address exactly as shown, including the port. Keep it private. For an off-LAN test use cellular data with Wi-Fi off. Data usage depends on video bitrate.
-3. The host's saved viewing and control settings apply. **Revoke control** ends input. The phone can reconnect at the same address until the session expires. **Stop sharing**, locking Windows, quitting the app or losing the relay ends the Internet session. Choose **Start sharing** to resume the LAN listener.
+**Stop sharing** or locking Windows ends the session. With automatic viewing enabled, Arcsec starts sharing again when opened or unlocked. To revoke the setup, stop sharing and choose **Disable Internet**. Re-enabling generates a new code. Forgetting the viewer also revokes it.
 
-This preview uses [Pinggy’s temporary TCP relay](https://pinggy.io/docs/tcp_tunnels/). The [free service](https://pinggy.io/) limits the session to one hour and changes the address each time. The test requires outbound SSH on TCP 443 from the host and access to the allocated TCP port from the phone. Some networks restrict that traffic. No VPN, account, router configuration or inbound Internet firewall rule is needed. Leave the LAN port private.
+**One-time viewing** is separate. On Windows choose **Invite over Internet**. Send the invitation privately and redeem it within 15 minutes using **Internet invitation** on Android. This grants one view-only session and saves no pairing.
 
-The app opens a separate loopback listener and checks the relay's published SSH key. Both modes require TLS 1.3. Saved devices authenticate each other with their pinned certificates. An invitation includes the relay address, a random 128-bit token and the SHA-256 fingerprint of a temporary host certificate. The phone verifies the fingerprint before sending the token inside TLS. The relay can see connection addresses, timing and traffic volume. The Internet preview uses a third-party service, has no uptime guarantee and has not received an independent security review. LAN mode does not contact this service.
+Arcsec publishes the host’s iroh relay location for discovery. Relays can see network addresses, timing and traffic volume. The peers verify the saved certificates inside TLS 1.3 for each connection. A saved setup code alone cannot grant desktop access. Internet access depends on network reachability and third-party discovery and relay availability.
 
 For 1080p60, select the 60 fps GPU profile and leave **Adjust quality automatically** checked. For Internet H.264 and HEVC 4:2:0 the host starts at 3 Mb/s, raises quality as the route clears, and limits outstanding video by age, size and picture count. For direct HEVC at 60 fps, Windows spreads the opening packets over more time and raises the initial target in 0.5 Mb/s steps up to 5 Mb/s while the route stays clear. The host keeps HEVC across relay detours and congestion. An HEVC encoder failure can still trigger a switch to H.264. The encoder normally adjusts between 3 and 12 Mb/s when supported. During sustained UDP congestion the host can step down to 1 Mb/s before lowering frame rate. It discounts deliberate packet spacing when measuring slow writes. This can soften text during motion. The host requests a 15-second refresh interval at full cadence. For Internet H.264 it requests Main profile with CABAC and no B-frames to reduce keyframe size. It retries Baseline if the encoder rejects the output format. After a slowdown, each clear 12-picture window with fresh acknowledgments and a drained UDP queue can restore up to 10 fps before bitrate rises. On a stationary desktop the host checks for changes and sends occasional pictures to keep input available. Lower FPS at rest is expected.
 
 **Try direct encrypted video** is enabled by default in the Android 0.5.0 Internet dialog. After approval each device asks [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) for its public IPv4 address and UDP port. The paired devices exchange public and local connection addresses inside TLS. They try simultaneous UDP probes, first on public mappings, then on a matching private network if both devices have the same public IP. The receiver must answer an authenticated challenge on that path before the PC sends any video. Clear the checkbox to skip address discovery and send everything through the relay.
 
-Direct mode encrypts each video fragment with AES-256-GCM using a fresh session key. The viewer requests missing fragments and decodes complete pictures in order. If probes fail, the stream starts on the relay. If UDP stops working during playback, the viewer requests the first missing picture over TLS. The host replays outstanding pictures from its bounded history and continues on the relay. Input and automatic permission checks always use the paired TLS connection. The temporary relay must stay open and its one-hour limit still applies. No router or firewall changes are made.
+Direct mode encrypts each video fragment with AES-256-GCM using a fresh session key. The viewer requests missing fragments and decodes complete pictures in order. If probes fail, the stream starts on the relay. If UDP stops working during playback, the viewer requests the first missing picture over TLS. The host replays outstanding pictures from its bounded history and continues on the relay. Input and automatic permission checks always use the paired TLS connection. The iroh stream carries control messages and fallback video for the session. No router or firewall changes are made.
 
 With Windows 0.15.0 and Android 0.8.0, the phone retries address discovery during relay playback if the initial UDP connection failed. If a working direct stream drops, the phone checks the same path again. After two signed round trips, the PC marks the next picture on TLS and resumes UDP in sequence. A second interruption within five seconds adds a three-second pause before probing again. On a playback timeout or socket exception, the foreground viewer tries the saved PC once more with a fresh connection.
 
@@ -147,7 +147,7 @@ The host keeps smaller desktops at their original size and fits larger desktops 
 
 When the announcement arrives before the first capture, the host starts directly in HEVC. With Windows Graphics Capture, a 120 or 240 Hz desktop can feed the 60 fps profile and a 240 Hz desktop can feed the 120 fps profile. The host uses the source timestamps to select frames. It keeps the latest intermediate update long enough to send it if the desktop goes still. Sharing an existing screen leaves its refresh rate unchanged.
 
-Keep `ArcsecGpu.dll` beside the application and put `aji_live_video.dll` and its FFmpeg dependencies in an `aji-video` subdirectory on both PCs. The libaji build option is `AJI_LIVE_VIDEO=ON` with `AJI_FFMPEG_ROOT` pointing to FFmpeg headers and import libraries. The tested FFmpeg build enables `hevc_nvenc`, the HEVC decoder and the D3D11VA HEVC Range Extensions changes shipped by Moonlight. The live library accepts D3D11 desktop textures and returns HEVC packets. It uses no inference models.
+Keep `ArcsecGpu.dll` and `arcsec_net.dll` beside the application and put `aji_live_video.dll` and its FFmpeg dependencies in an `aji-video` subdirectory on both PCs. The libaji build option is `AJI_LIVE_VIDEO=ON` with `AJI_FFMPEG_ROOT` pointing to FFmpeg headers and import libraries. The tested FFmpeg build enables `hevc_nvenc`, the HEVC decoder and the D3D11VA HEVC Range Extensions changes shipped by Moonlight. The live library accepts D3D11 desktop textures and returns HEVC packets. It uses no inference models.
 
 ## Automatic video quality
 
@@ -237,6 +237,8 @@ Control applies to the normal, unlocked desktop under the host’s existing Wind
 The app runs in the signed-in user’s session without a background service. It does not provide audio, clipboard sharing, or file transfer, and it does not change Windows Remote Desktop or Group Policy. The apps do not save screen frames.
 
 ## Build and test
+
+For Internet support install Rust with the Windows MSVC toolchain. From the repository root, run `cargo build --manifest-path Transport/Cargo.toml --release --locked` and copy `Transport/target/release/arcsec_net.dll` into `Transport/bin/` before publishing. To build both Windows and Android, use `.\Transport\build.ps1` instead. It also requires the Rust `aarch64-linux-android` target and `ANDROID_NDK_HOME` pointing to the Android NDK (tested with r30).
 
 From the source folder in an x64 Visual Studio developer shell with the .NET 10 SDK and Windows SDK installed, run
 

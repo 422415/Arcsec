@@ -32,7 +32,7 @@ final class DirectVideo implements Closeable {
     private final SecretKeySpec videoKey;
     final String route;
     int repairs, recovered, receiptRepeats;
-    boolean fastRepair,hevc;
+    boolean fastRepair,hevc,quickHandoff;
     private boolean returning;
     int wholeRequests,copyRequests,copyWins,copyDeferrals,aheadRequests,aheadReady;
     int selective,refreshRequests,restarts,abandoned,reused,handoffWins;
@@ -47,13 +47,15 @@ final class DirectVideo implements Closeable {
     private KernelReceiver kernel;
     private long previousStamp,clockOffset;
     private long probeSent,probeAfter,restoredAt;
+    private int restoredPictures;
     Diagnostics probes;
     private long sampleAfter,echoThrough;
     private boolean confirmed;
     private int replies;
     private int probeBoundary,returnBoundary,handoffArrival;
     private long lastValidUdp;
-    private boolean waitingForUdp;
+    private boolean waitingForUdp,awaitingVideo;
+    private long replayUntil;
     long datagrams,stamped;
     Timing timing;
 
@@ -274,10 +276,22 @@ final class DirectVideo implements Closeable {
         return mask;
     }
 
-    void startHandoff(int next){
+    void startHandoff(int next,boolean settleIfSilent){
         startProbes();
+        replayUntil=0;
         waitingForUdp=true;
+        awaitingVideo=settleIfSilent;
         if(probes!=null)probes.handoffStarted(next,lastValidUdp);
+    }
+
+    // Before pause() sees the first regular relay picture we may already
+    // be playing ordered repairs. Small replies alone can still beat video.
+    void replayDelivered(long now){
+        replayUntil=now+200_000_000L;
+    }
+
+    boolean playingRepairs(long now){
+        return awaitingVideo && replayUntil!=0 && now<replayUntil;
     }
 
     private void validUdp(long now){
@@ -315,6 +329,10 @@ final class DirectVideo implements Closeable {
             startProbes();
             // Discourage rapid switching only once relay video is usable.
             if(restoredAt!=0 && probeAfter-restoredAt<5_000_000_000L)probeAfter+=3_000_000_000L;
+            // Small UDP echoes can still get through while video is lost.
+            // Keep playing a working relay before challenging the route.
+            // nextProbeDelay releases this hold if relay pictures stall.
+            else if(awaitingVideo)probeAfter+=350_000_000L;
         }
     }
 
@@ -390,6 +408,13 @@ final class DirectVideo implements Closeable {
             handoffArrival=0;
         }
         if(boundary==probeBoundary && ++replies>=2){
+            if(playingRepairs(now)){
+                // A second challenge was already in flight. Require a fresh
+                // reply once the relay stalls. Never hold up a relay read.
+                replies=1;
+                probeAfter=replayUntil;
+                return;
+            }
             request(boundary,RETURN_REQUEST);
             returnBoundary=boundary;
             replies=0;
@@ -415,7 +440,11 @@ final class DirectVideo implements Closeable {
         long now=System.nanoTime();
         long due=probes==null?probeAfter:Math.min(probeAfter,sampleAfter);
         if(probeSent==0 && replies==0){
-            long limit=waitingSince+200_000_000L;
+            // Only shorten the initial hold when a full UDP round trip
+            // fits inside this missing relay picture. Both challenges
+            // still have to pass before the phone can request a return.
+            boolean fresh=hevc && probes!=null && probes.freshUdpEcho(waitingSince,now);
+            long limit=waitingSince+(fresh?85_000_000L:200_000_000L);
             due=Math.min(due,limit);
             if(now>=limit)probeAfter=Math.min(probeAfter,now);
         }
@@ -483,7 +512,15 @@ final class DirectVideo implements Closeable {
         probeSent=0;
         probeBoundary=returnBoundary=replies=0;
         returning=false;
+        restoredPictures=0;
         restoredAt=System.nanoTime();
+    }
+
+    // Once the restored path has actually delivered two seconds of 60 fps
+    // video, a new outage can use the ordinary relay hold. Echoes and
+    // backup pictures cannot retire the rapid-switch penalty.
+    void directPicture(){
+        if(restoredAt!=0 && ++restoredPictures==120)restoredAt=0;
     }
 
     private static final class Picture {
@@ -811,7 +848,10 @@ final class DirectVideo implements Closeable {
         recordArrival(arrived,arrived-waitingSince,kernel==null?0:kernel.timestamp,
                 System.currentTimeMillis()*1_000_000L);
         int id=accept(next,arrived);
-        if(id>0)validUdp(arrived);
+        if(id>0){
+            awaitingVideo=false;
+            validUdp(arrived);
+        }
         if(id>newest)newest=id;
         if((returning || fastRepair) && id>next && id>restartAt){
             Picture later=pending.get(id);
@@ -849,7 +889,7 @@ final class DirectVideo implements Closeable {
         long since=System.nanoTime();
         while(!relay.isDone()){
             long now=System.nanoTime();
-            if(probe && now>=probeAfter){
+            if(probe && now>=probeAfter && (probeBoundary==0 || !playingRepairs(now))){
                 if(probeSent!=0)replies=0;
                 challenge(now,4);
                 probeSent=now;
@@ -874,6 +914,28 @@ final class DirectVideo implements Closeable {
         return null;
     }
 
+    // At 60 fps a 50 ms ACK takes three frames. Allow one more in flight.
+    // A deeper queue can mean the PC is waiting for receipts on both routes.
+    static boolean lightBacklog(byte[] timing){
+        int ack=timing[11]&255;
+        return ack>0 && ack<=50 && (timing[10]&31)<=4;
+    }
+
+    // A tagged backup can fill several decode slots without any new UDP.
+    // Measure silence across those copies, but only switch to a relay that
+    // kept delivering paced pulses during the gap.
+    boolean relayReadyAfterSilence(long lastUdp,long now){
+        if(lastUdp==0 || framePeriod==0 || framePeriod>20_000_000L || roundTrip==0 ||
+                probes==null)return false;
+        // On a proven relay, wait for two 50 ms probe periods or two UDP
+        // round trips and a frame, whichever is longer. Every new
+        // authenticated fragment starts that wait again.
+        long grace=Math.max(100_000_000L,2*roundTrip+framePeriod);
+        if(quickHandoff && roundTrip<=50_000_000L)
+            grace=Math.max(80_000_000L,2*roundTrip);
+        return now-lastUdp>=grace && probes.recoveredRelay(lastUdp,now);
+    }
+
     byte[] read(int next,LanSession session) throws IOException {
         // Initial codec selection also crosses the relay. This timeout is
         // only for complete silence, including the 180 ms idle refresh.
@@ -886,7 +948,7 @@ final class DirectVideo implements Closeable {
         silenceDeadline=0;
         if(previousDeadline!=0)deadline=previousDeadline;
         boolean seenFragment=false,askedRelay=false,checkedRelay=false,askedRefresh=false;
-        boolean deferredCopy=false;
+        boolean deferredCopy=false,retriedRefresh=false;
         long directUntil=0,lastProgress=0,confirmedAt=0;
         boolean directMotion=moving && fastRepair && previousDeadline==0 && next>1;
         int repeatLimit=directMotion?5:3;
@@ -932,6 +994,12 @@ final class DirectVideo implements Closeable {
                     copyWins++;
                     return copy;
                 }
+                // A lone unfinished head can be stranded by a route outage.
+                // Later pictures still take the ordered repair path.
+                if(next>1 && moving && hevc &&
+                        (pending.isEmpty() || (picture!=null && pending.size()==1)) &&
+                        relayReadyAfterSilence(lastValidUdp,now))
+                    return null;
                 // Do not add a speculative retransmission when both routes
                 // are quiet. Keep sending receipts and repairing known holes.
                 boolean quiet=moving && newest<next && probes!=null && waiting>=70_000_000L &&
@@ -1015,8 +1083,6 @@ final class DirectVideo implements Closeable {
                         refreshAt=Math.min(timing.started+(held>=4?90_000_000L:150_000_000L),
                                 Math.max(refreshAt,confirmedAt+allowance));
                     }
-                    // Reevaluate when the fourth successor arrives. Leave some
-                    // margin above the host's 500 ms severe-stall rate limit.
                     if(lastRefresh!=0)refreshAt=Math.max(refreshAt,lastRefresh+(held>=4?600_000_000L:2_000_000_000L));
                     if(now<refreshAt)wake=Math.min(wake,refreshAt);
                     // A late burst of complete pictures can prove that UDP
@@ -1032,6 +1098,17 @@ final class DirectVideo implements Closeable {
                         if(late)checkedRelay=true; // Do not stack another relay grace period.
                         deadline=Math.max(deadline,now+(late?refreshBudget():Math.min(110_000_000L,after+20_000_000L)));
                     }
+                }else if(askedRefresh && !retriedRefresh && hevc && held>=4 && tail &&
+                        restartAt<=next && lastProgress>lastRefresh &&
+                        lastProgress-lastRefresh>=Math.max(80_000_000L,roundTrip) &&
+                        waiting+refreshBudget()<HANDOFF_NS && now<deadline && picture.repairsExhausted()){
+                    // The first UDP hint can be lost or precede the buffered
+                    // receipts. Retry once on fresh progress, without extending
+                    // the handoff or sending more fragment requests.
+                    request(next,REFRESH_REQUEST);
+                    lastRefresh=now;
+                    retriedRefresh=true;
+                    refreshRequests++;
                 }
             }
             if(!seenFragment && !pending.isEmpty()){

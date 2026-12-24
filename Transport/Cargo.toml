@@ -1,0 +1,21 @@
+[package]
+name = "arcsec-net"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+iroh = "=1.7.0"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "macros"] }
+anyhow = "1"
+subtle = "2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[profile.release]
+strip = "symbols"
+debug = false
+opt-level = 2
