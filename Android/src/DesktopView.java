@@ -39,6 +39,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     private volatile boolean closed;
     private volatile long lastFrame,refreshPeriod=16_666_667L;
     private volatile int pointerX=-1,pointerY=-1;
+    private int previousCaretX=-1,previousCaretY=-1;
     private final Runnable hide=()->setControls(false);
     private final Runnable hold=this::holdTouch;
     private final Runnable check=new Runnable(){
@@ -183,10 +184,12 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         }
         typing.u=x;typing.v=y;typing.zoom=Math.max(2,desktop.zoom);
         keyboard.open(permission);
+        session.followCaret=true;
         setControls(false);
     }
     boolean dismissKeyboard(){
         if(!keyboard.showing())return false;
+        session.followCaret=false;
         keyboard.dismiss();
         input.release();
         setControls(false);
@@ -250,12 +253,32 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
             metrics.setText(w+" × "+h+"   ·   "+decoder);
         });
     }
-    @Override public void picture(long arrived,int x,int y){
+    @Override public void picture(long arrived,int x,int y,int caretX,int caretY){
         lastFrame=arrived;
         if(waitingForFrame)post(check);
         if(pointerX!=x || pointerY!=y){
             pointerX=x;pointerY=y;cursor.postInvalidateOnAnimation();
         }
+        if(caretX!=previousCaretX || caretY!=previousCaretY){
+            previousCaretX=caretX;previousCaretY=caretY;
+            if(caretX>=0 && caretY>=0 && session.followCaret)
+                post(()->followCaret(caretX/65535f,caretY/65535f));
+        }
+    }
+    private void followCaret(float x,float y){
+        if(closed || !keyboard.showing() || touch.mode!=IDLE || permission!=session.inputGrant())return;
+        // Keep the line steady while typing. Recenter as the caret nears an
+        // edge or jumps to a different field, keeping the user's zoom level.
+        float w=screen.getWidth(),h=screen.getHeight();
+        // A field at the top or bottom cannot be centered vertically. That
+        // shouldn't cause horizontal movement on every letter.
+        boolean moveX=x<u(w*.2f) || x>u(w*.8f),moveY=y<v(h*.25f) || y>v(h*.75f);
+        if(!moveX && !moveY)return;
+        if(moveX)typing.u=x;
+        if(moveY)typing.v=y;
+        float sw=surface.getWidth()*surface.getScaleX(),sh=surface.getHeight()*surface.getScaleY();
+        translate((.5f-typing.u)*sw,(.5f-typing.v)*sh,sw,sh);
+        cursor.invalidate();
     }
     @Override public void stats(String summary,String data){
         post(()->{if(!closed){updateRefresh();metrics.setText(summary+"   ·   "+Math.round(1e9/refreshPeriod)+" Hz");detail.setText(data+"\nReceived frame to display queue   ·   "+

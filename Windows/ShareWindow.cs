@@ -251,7 +251,7 @@ internal sealed partial class ShareWindow : Form
         controlStatus.Text = "Control revoked. Screen sharing continues.";
     }
 
-    private const string ApplicationTitle = "Arcsec 0.65.0 preview";
+    private const string ApplicationTitle = "Arcsec 0.66.0 preview";
 
     private void RefreshCaptureDisplays()
     {
@@ -557,7 +557,8 @@ internal sealed partial class ShareWindow : Form
                 waitForSource: _ => new(capture.WaitForSource()), setHevc444: capture.SetHevc444,
                 allowLargeHevc444: capture.AllowLargeHevc444, nearby: nearby, setHevc420: capture.SetHevc420,
                 confirmUnchanged: capture.ConfirmUnchanged, stillText: capture.StillText, internet: internet,
-                requestKeyFrame: capture.RequestKeyFrame, stageLatest: internet ? capture.StageLatest : null);
+                requestKeyFrame: capture.RequestKeyFrame, stageLatest: internet ? capture.StageLatest : null,
+                readCaret: input.ReadCaret);
         });
     }
 

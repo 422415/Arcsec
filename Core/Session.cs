@@ -68,6 +68,9 @@ public static class Session
     // Negotiated only on the phone video path, which never uses sparse desktop records.
     private const uint PathTimingMask = 0x1000_0000;
     private const uint DeliveryTimingMask = ScrollMask;
+    // Android never requests the HEVC 4:4:4 desktop text layer. Its opt-in
+    // caret occupies the same four bytes, after the pointer and before timing.
+    private const uint CaretMask = MixedTextMask;
     public const int MaximumScroll = 64 * 1024;
     public const int MaximumMixedText = 272 * 1024;
     public const int MaximumStillText = 512 * 1024;
@@ -89,7 +92,8 @@ public static class Session
         Func<CancellationToken, ValueTask<bool>>? waitForSource = null, Action<bool>? setHevc444 = null,
         Func<bool>? confirmUnchanged = null, Func<Task<ReadOnlyMemory<byte>>>? stillText = null,
         Action? allowLargeHevc444 = null, NearbyPairing? nearby = null, Action<bool>? setHevc420 = null,
-        bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null)
+        bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null,
+        Func<FramePointer?>? readCaret = null)
     {
         bool internetInvite = invitation is { IsInternet: true };
         if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
@@ -204,7 +208,9 @@ public static class Session
             int viewerDrawsPointer = 0;
             using var direct = directRequested ? await DirectReceipts.OpenAsync(tls, directVideo, stop) : null;
             using var retry = directVideo && direct is null ? new DirectRetry() : null;
-            var receipts = new VideoReceipts(internet, direct?.Video) { Retry = retry, RequestKeyFrame = requestKeyFrame, StageLatest = stageLatest };
+            var receipts = new VideoReceipts(internet, direct?.Video) {
+                Retry = retry, RequestKeyFrame = requestKeyFrame, StageLatest = stageLatest, ReadCaret = readCaret
+            };
             async Task Receive(CancellationToken token)
             {
                 using var lifetime = direct is not null || retry is not null ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
@@ -270,6 +276,8 @@ public static class Session
         public DirectRetry? Retry { get; init; }
         public Action? RequestKeyFrame { get; init; }
         public Action? StageLatest { get; init; }
+        public Func<FramePointer?>? ReadCaret { get; init; }
+        public volatile bool CaretRequested;
         private DirectVideo? suspended;
         private uint resumeAt, firstRelay, relayCache;
         private bool earlyReturn;
@@ -1078,7 +1086,7 @@ public static class Session
         Action<VideoDelivery>? videoDelivery, Func<TimeSpan, CancellationToken, ValueTask>? waitForFrame,
         Func<CancellationToken, ValueTask<bool>>? waitForSource, Func<bool>? confirmUnchanged, Func<Task<ReadOnlyMemory<byte>>>? stillText, CancellationToken stop)
     {
-        var header = new byte[HeaderSize + PointerSize + 12 + 8 + 8];
+        var header = new byte[HeaderSize + PointerSize + PointerSize + 12 + 8 + 8];
         long previousSend = 0;
         VideoDelivery previous = default;
         static ushort Tenths(TimeSpan duration) => (ushort)Math.Clamp(duration.Ticks / 1000, 0, ushort.MaxValue);
@@ -1224,6 +1232,15 @@ public static class Session
                     throw new InvalidDataException("Invalid scroll frame.");
                 flags |= ScrollMask;
             }
+            ulong framePermission = grant?.FramePermission ?? 0;
+            if (receipts.CaretRequested && framePermission != 0 && encoded.Codec != FrameCodec.Hevc444
+                && receipts.ReadCaret?.Invoke() is { } caret)
+            {
+                flags |= CaretMask;
+                BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength), caret.X);
+                BinaryPrimitives.WriteUInt16BigEndian(header.AsSpan(headerLength + 2), caret.Y);
+                headerLength += PointerSize;
+            }
             if (!encoded.MixedText.IsEmpty)
             {
                 if (!receipts.MixedTextRequested || encoded.Codec != FrameCodec.Hevc444 || encoded.MixedText.Length > MaximumMixedText)
@@ -1285,7 +1302,7 @@ public static class Session
             previousSend = began;
             if (receipts.Video is not null && receipts.RelayRepairEnabled) flags |= RelayRepairMask;
             BinaryPrimitives.WriteUInt32BigEndian(header, (uint)data.Length | flags);
-            BinaryPrimitives.WriteUInt64BigEndian(header.AsSpan(4), grant?.FramePermission ?? 0);
+            BinaryPrimitives.WriteUInt64BigEndian(header.AsSpan(4), framePermission);
             using var write = CancellationTokenSource.CreateLinkedTokenSource(stop);
             write.CancelAfter(TimeSpan.FromSeconds(4));
             lastConfirmation = 0;
@@ -1399,7 +1416,7 @@ public static class Session
                     or InputKind.ResumeUdp or InputKind.VideoArrived or InputKind.RelayRepair or InputKind.AcceptRelayWindow
                     or InputKind.AcceptRelayRefresh or InputKind.AcceptPathTiming or InputKind.AcceptDeliveryTiming or InputKind.AcceptWaitReason
                     or InputKind.RetryCandidate1 or InputKind.RetryCandidate2 or InputKind.RetryCandidate3
-                    or InputKind.DisplayedFrame or InputKind.LocalCursor or InputKind.RequestStillText)
+                    or InputKind.DisplayedFrame or InputKind.LocalCursor or InputKind.TrackCaret or InputKind.RequestStillText)
                 {
                     if (permission == 0 && input.IsValid)
                     {
@@ -1449,6 +1466,8 @@ public static class Session
                             receipts.SparseVideoRequested = true;
                         else if (input.Kind == InputKind.LocalCursor)
                             grant?.UseLocalCursor(input.A != 0);
+                        else if (input.Kind == InputKind.TrackCaret)
+                            receipts.CaretRequested = input.A != 0 && grant is { FramePermission: not 0 };
                         else
                         {
                             long sentAt = input.Kind == InputKind.VideoReceived

@@ -1,6 +1,8 @@
 package org.arcsec.viewer;
 
 import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import java.nio.ByteBuffer;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -82,9 +84,37 @@ public final class DesktopControlsTest {
         }
     }
 
+    private static void caret() throws Exception {
+        try(var session=new LanSession()){
+            var out=new ByteArrayOutputStream();
+            field(session,"out").set(session,out);
+            field(session,"paired").setBoolean(session,true);
+            // A timed picture with pointer and caret, then an ordinary picture
+            // using the same buffer. Neither optional point should survive it.
+            byte[] frames=ByteBuffer.allocate(46).putInt(0x4b000001).putLong(7)
+                .putInt(0x00050006).putInt(0xfffe0001).put(new byte[12]).put((byte)17)
+                .putInt(1).putLong(7).put((byte)23).array();
+            field(session,"in").set(session,new DataInputStream(new ByteArrayInputStream(frames)));
+            var picture=new LanSession.Picture();
+            session.read(picture);
+            check(picture.caretX==65534 && picture.caretY==1 && picture.x==5 && picture.y==6 && picture.data[0]==17);
+            session.submitted(picture.permission,System.nanoTime());
+            session.followCaret=true;
+            session.receipt(2);
+            session.read(picture);
+            check(picture.caretX==-1 && picture.caretY==-1 && picture.x==-1 && picture.data[0]==23);
+            session.followCaret=false;
+            session.receipt(4);
+            var b=ByteBuffer.wrap(out.toByteArray());
+            for(int mode:new int[]{1,0})check(b.getLong()==0 && b.get()==41 && b.getInt()==(mode<<16));
+            check(!b.hasRemaining());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         gestures();
         input();
+        caret();
         System.out.println("Desktop controls passed");
     }
 }

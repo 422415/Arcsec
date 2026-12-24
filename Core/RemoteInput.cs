@@ -12,7 +12,7 @@ public enum InputKind : byte
     DisplayedFrame, LocalCursor, RequestStillText, AcceptLargeHevc444, AcceptMixedText, AcceptLargeMixedText,
     AcceptScroll, RequestFrameTiming, AcceptHevc420, ResumeRelay, AcceptXor12, ResumeUdp, VideoArrived,
     RetryCandidate1, RetryCandidate2, RetryCandidate3, RelayRepair, AcceptRelayWindow, RelayCache, AcceptRelayRefresh,
-    AcceptPathTiming, AcceptDeliveryTiming, AcceptWaitReason
+    AcceptPathTiming, AcceptDeliveryTiming, AcceptWaitReason, TrackCaret
 }
 
 public readonly record struct RemoteInput(InputKind Kind, ushort A = 0, ushort B = 0)
@@ -37,7 +37,7 @@ public readonly record struct RemoteInput(InputKind Kind, ushort A = 0, ushort B
             or InputKind.AcceptWaitReason => A == 0 && B == 0,
         InputKind.VideoReceived or InputKind.DisplayedFrame or InputKind.RequestStillText or InputKind.ResumeRelay
             or InputKind.ResumeUdp or InputKind.VideoArrived => ReceivedFrameCount != 0,
-        InputKind.LocalCursor => A <= 1 && B == 0,
+        InputKind.LocalCursor or InputKind.TrackCaret => A <= 1 && B == 0,
         InputKind.RetryCandidate1 or InputKind.RetryCandidate2 or InputKind.RetryCandidate3 or InputKind.RelayRepair => true,
         InputKind.RelayCache => ReceivedFrameCount < (1u << DirectVideo.Window) && (ReceivedFrameCount & 1) == 0,
         _ => false

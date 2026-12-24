@@ -44,6 +44,9 @@ final class LanSession implements Closeable {
     private static final int ACCEPT_PATH_TIMING=38, PATH_TIMING=0x1000_0000, RELAY_PULSE=-4;
     private static final int ACCEPT_DELIVERY_TIMING=39, DELIVERY_TIMING=0x0400_0000;
     private static final int ACCEPT_WAIT_REASON=40;
+    private static final int TRACK_CARET=41, CARET_FLAG=0x0800_0000;
+    volatile boolean followCaret;
+    private boolean caretRequested;
     private boolean samplePaths;
     private FutureTask<ByteBuffer> idleRelay;
     private Diagnostics.Backup backup;
@@ -100,7 +103,7 @@ final class LanSession implements Closeable {
     interface Confirm { boolean matches(String digits) throws Exception; }
     static final class Picture {
         byte[] data = new byte[0];
-        int size, id, x, y, fps;
+        int size, id, x, y, fps, caretX=-1, caretY=-1;
         boolean avc,hevc;
         boolean udp;
         long permission;
@@ -524,12 +527,12 @@ final class LanSession implements Closeable {
     }
 
     private static int dataOffset(int header){
-        return 12+((header&0x4000_0000)!=0?4:0)+((header&TIMING_FLAG)!=0?12:0)+
+        return 12+((header&0x4000_0000)!=0?4:0)+((header&CARET_FLAG)!=0?4:0)+((header&TIMING_FLAG)!=0?12:0)+
             ((header&PATH_TIMING)!=0?8:0)+((header&DELIVERY_TIMING)!=0?8:0);
     }
 
     private static int videoSize(int header){
-        return header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG|RELAY_REPAIR_FLAG|PATH_TIMING|DELIVERY_TIMING);
+        return header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG|RELAY_REPAIR_FLAG|PATH_TIMING|DELIVERY_TIMING|CARET_FLAG);
     }
 
     static boolean independent(byte[] record){
@@ -758,7 +761,7 @@ final class LanSession implements Closeable {
         boolean extended=(header&PATH_TIMING)!=0,delivery=(header&DELIVERY_TIMING)!=0;
         if((delivery && !extended) || (extended && (!samplePaths || (header&TIMING_FLAG)==0)))
             throw new IOException("Unexpected path timing.");
-        int size=header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG|PATH_TIMING|DELIVERY_TIMING);
+        int size=header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG|PATH_TIMING|DELIVERY_TIMING|CARET_FLAG);
         if(size<1 || size>MAX_FRAME) throw new IOException("Unexpected Arcsec frame type or size.");
         picture.avc=header<0;
         picture.hevc=(header&HEVC_FLAG)!=0;
@@ -768,6 +771,10 @@ final class LanSession implements Closeable {
             picture.x=source.readUnsignedShort();
             picture.y=source.readUnsignedShort();
         } else picture.x=picture.y=-1;
+        if((header&CARET_FLAG)!=0){
+            picture.caretX=source.readUnsignedShort();
+            picture.caretY=source.readUnsignedShort();
+        }else picture.caretX=picture.caretY=-1;
         boolean timing=(header&TIMING_FLAG)!=0;
         if(timing)source.readFully(picture.timing,0,delivery?28:extended?20:12);
         boolean key=extended && picture.timing[8]<0;
@@ -886,6 +893,12 @@ final class LanSession implements Closeable {
     }
 
     void receipt(int id) throws IOException {
+        // Send the preference on the playback thread, never on the UI thread.
+        boolean wanted=followCaret && inputGrant()!=0;
+        if(wanted!=caretRequested){
+            send(TRACK_CARET,wanted?1<<16:0);
+            caretRequested=wanted;
+        }
         if (id==1 || id%3==0){
             if(direct!=null)echoReceipt(id);
             send(RECEIVED,id);

@@ -555,7 +555,7 @@ final class DirectVideo implements Closeable {
         if(n<=HEADER+TAG || n>PACKET)return 0;
         ByteBuffer b=ByteBuffer.wrap(buffer);
         int id=b.getInt(), size=b.getInt(), i=b.getInt();
-        if(size<13 || size>LanSession.MAX_FRAME+44)return 0;
+        if(size<13 || size>LanSession.MAX_FRAME+48)return 0;
         int count=(size+PAYLOAD-1)/PAYLOAD, stripes=(count+STRIPE_SIZE-1)/STRIPE_SIZE;
         boolean fec=i<0;
         if(fec ? count<2 || ~i>=stripes || n!=PACKET :
