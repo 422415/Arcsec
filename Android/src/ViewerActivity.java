@@ -80,9 +80,26 @@ public final class ViewerActivity extends Activity {
         if(Build.VERSION.SDK_INT<33)Toast.makeText(this,"Logs copied",Toast.LENGTH_SHORT).show();
     }
 
+    private Display.Mode highRefreshMode(){
+        Display screen=getDisplay();
+        if(screen==null)return null;
+        Display.Mode active=screen.getMode();
+        for(Display.Mode mode:screen.getSupportedModes()){
+            if(mode.getPhysicalWidth()==active.getPhysicalWidth() &&
+                    mode.getPhysicalHeight()==active.getPhysicalHeight() &&
+                    Math.abs(mode.getRefreshRate()-120)<1)return mode;
+        }
+        return null;
+    }
+
     private void immersive(boolean enable){
+        Display.Mode mode=enable && options.getBoolean("highRate",true)?highRefreshMode():null;
+        if(enable)current.session.displayHz=mode==null?0:mode.getRefreshRate();
         WindowManager.LayoutParams attributes=getWindow().getAttributes();
-        attributes.preferredRefreshRate=enable?current.displayHz:0;
+        attributes.preferredDisplayModeId=mode==null?0:mode.getModeId();
+        attributes.preferredRefreshRate=mode==null?0:mode.getRefreshRate();
+        if(enable && options.getBoolean("screenshots",false))attributes.flags&=~WindowManager.LayoutParams.FLAG_SECURE;
+        else attributes.flags|=WindowManager.LayoutParams.FLAG_SECURE;
         getWindow().setAttributes(attributes);
         WindowInsetsController bars=getWindow().getInsetsController();
         if(bars!=null){
@@ -155,7 +172,9 @@ public final class ViewerActivity extends Activity {
         style.space(body,20);
         body.addView(style.label("Viewer settings",17,INK,true));
         option(body,"control","Use touch, keyboard and mouse when allowed by the PC",true);
-        option(body,"hevc","Prefer HEVC 4:2:0 instead of H.264",false);
+        option(body,"hevc","Prefer HEVC (required above 1080p)",true);
+        if(highRefreshMode()!=null)option(body,"highRate","Prefer 120 Hz display on LAN and Internet",true);
+        option(body,"screenshots","Allow screenshots and screen recording while viewing",false);
         local=style.label("",13,DIM,false);local.setGravity(Gravity.CENTER);
         style.space(body,14);body.addView(local,fill());style.space(body,16);
         discover();
@@ -234,21 +253,6 @@ public final class ViewerActivity extends Activity {
         fec.setChecked(true);
         feedback.setOnCheckedChangeListener((button,checked)->fec.setEnabled(checked));
         form.addView(fec,fill());
-        CheckBox highRate=new CheckBox(this);
-        Display screen=getDisplay();
-        if(screen!=null){
-            Display.Mode activeMode=screen.getMode();
-            for(Display.Mode mode:screen.getSupportedModes()){
-                if(mode.getPhysicalWidth()==activeMode.getPhysicalWidth() &&
-                   mode.getPhysicalHeight()==activeMode.getPhysicalHeight() &&
-                   Math.abs(mode.getRefreshRate()-120)<1){
-                    highRate.setText("Prefer 120 Hz display (uses more battery)");
-                    highRate.setChecked(true);
-                    form.addView(highRate,fill());
-                    break;
-                }
-            }
-        }
         ScrollView scroll=new ScrollView(this);
         scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(adding?"Add PC over Internet":"Connect over the Internet").setView(scroll)
@@ -279,7 +283,6 @@ public final class ViewerActivity extends Activity {
                 stopDiscovery();
                 current.session.tryDirectVideo=feedback.isChecked();
                 current.session.requestFec=fec.isChecked();
-                if(highRate.isChecked())current.displayHz=120;
                 current.begin();
             }catch(IOException e){endpoint.setError(e.getMessage());}
         });
@@ -401,7 +404,6 @@ public final class ViewerActivity extends Activity {
         LinearLayout options;
         volatile boolean watching;
         boolean retry;
-        int displayHz;
 
         Attempt(Inet4Address local,Inet4Address host,String name,String invitation,byte[] pin,String relay){
             this.local=local;this.host=host;this.name=name;this.invitation=invitation;this.pin=pin;
@@ -410,7 +412,7 @@ public final class ViewerActivity extends Activity {
         void begin(){
             if(!retry)beforeRetry="";
             latest=session.log;
-            session.preferHevc=ViewerActivity.this.options.getBoolean("hevc",false);
+            session.preferHevc=ViewerActivity.this.options.getBoolean("hevc",true);
             session.enableControl=ViewerActivity.this.options.getBoolean("control",true);
             session.log.event(relay!=null?(invitation!=null?"Internet · one-time invitation":"Internet · saved PC"):
                     invitation!=null?"One-time invitation":pin==null?"Nearby pairing":"Saved connection");
@@ -446,6 +448,7 @@ public final class ViewerActivity extends Activity {
 
         @Override public void run(){
             try(LanSession link=session){
+                Playback.chooseDecoder(link);
                 if(invitation==null)session.log.event("Opening phone identity");
                 PhoneKey key=invitation==null?ViewerIdentity.open():null;
                 if(pin!=null || invitation!=null)runOnUiThread(()->{
@@ -489,7 +492,6 @@ public final class ViewerActivity extends Activity {
                         current.retry=true;
                         current.session.tryDirectVideo=session.tryDirectVideo;
                         current.session.requestFec=session.requestFec;
-                        current.displayHz=displayHz;
                         current.begin();
                     });
                     return;

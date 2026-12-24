@@ -112,10 +112,11 @@ internal sealed partial class ShareWindow
             string resolution = profile.Height == 2160 ? "4K" : $"{profile.Height}p";
             e.Value = $"{kind}   ·   {resolution} at {profile.FramesPerSecond} fps";
         };
-        var quality = Field("Video quality", video, 350);
+        var quality = Field("Windows quality", video, 350);
+        var phoneQuality = Field("Android quality", androidVideo, 350);
         var display = Field("Screen to share", captureDisplay, 350);
         var choices = Stack();
-        FillCard(choices, display, quality, Disclosure("More settings", advanced), advanced, Rule(),
+        FillCard(choices, display, quality, phoneQuality, androidAuto, Disclosure("More settings", advanced), advanced, Rule(),
             pairedViewerStatus, hostHint, Row(startNearby, waitForViewer, forgetViewer), startInternet, inviteInternet);
         FillCard(hostManual, LabelOf("For one-time access, older versions or Linux, use a private invitation.", Muted),
             Field("Other PC’s IPv4 address", viewerIp, 265), Row(create, pairViewer));

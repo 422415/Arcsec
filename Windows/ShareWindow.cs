@@ -12,6 +12,8 @@ internal sealed partial class ShareWindow : Form
 {
     private readonly PageTabs tabs = new() { Dock = DockStyle.Fill, Margin = Padding.Empty };
     private readonly ComboBox video = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly ComboBox androidVideo = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly CheckBox androidAuto = new() { Text = "Adjust Android quality automatically", AutoSize = true, Checked = true };
     private readonly ComboBox captureDisplay = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private bool matchDisplay = File.Exists(Path.Combine(AppContext.BaseDirectory, "ArcsecGpu.dll")) &&
         File.Exists(Path.Combine(AppContext.BaseDirectory, "aji-video", "aji_live_video.dll"));
@@ -87,6 +89,8 @@ internal sealed partial class ShareWindow : Form
     private bool loadingAccess = true;
     private bool resumeOnUnlock;
     private bool closing;
+    private readonly NotifyIcon tray = new();
+    private FormWindowState restoreState = FormWindowState.Normal;
 
     public ShareWindow()
     {
@@ -94,10 +98,35 @@ internal sealed partial class ShareWindow : Form
         video.Items.AddRange(VideoProfile.Choices.Cast<object>().ToArray());
         video.SelectedIndex = 1;
         video.SelectionChangeCommitted += (_, _) => matchDisplay = false;
+        androidVideo.Items.Add("Same as Windows");
+        androidVideo.Items.AddRange(VideoProfile.AndroidChoices.Cast<object>().ToArray());
+        androidVideo.SelectedIndex = 0;
+        androidAuto.Visible = false;
+        androidVideo.SelectedIndexChanged += (_, _) => androidAuto.Visible = androidVideo.SelectedIndex > 0;
+        androidVideo.SelectionChangeCommitted += (_, _) => SaveAndroidQuality();
+        androidAuto.Click += (_, _) => SaveAndroidQuality();
         RefreshCaptureDisplays();
         captureDisplay.DropDown += (_, _) => RefreshCaptureDisplays();
         captureDisplay.SelectionChangeCommitted += (_, _) => RefreshWakeChoice();
         BuildLayout();
+        tray.Icon = Icon;
+        tray.Text = Text;
+        TextChanged += (_, _) => tray.Text = Text;
+        tray.ContextMenuStrip = new ContextMenuStrip();
+        tray.ContextMenuStrip.Items.Add("Open Arcsec", null, (_, _) => RestoreFromTray());
+        tray.ContextMenuStrip.Items.Add("Exit Arcsec", null, (_, _) => Close());
+        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
+        tray.BalloonTipClicked += (_, _) => RestoreFromTray();
+        Resize += (_, _) => {
+            if (closing || !Visible || tray.Visible) return;
+            if (WindowState != FormWindowState.Minimized)
+            {
+                restoreState = WindowState;
+                return;
+            }
+            tray.Visible = true;
+            Hide();
+        };
         Shown += async (_, _) => {
             SelectNavigation();
             RefreshAdapters();
@@ -108,6 +137,9 @@ internal sealed partial class ShareWindow : Form
                 var access = PairedDevices.ReadAccess();
                 autoAccess.Checked = access.View;
                 autoControl.Checked = access.Control;
+                var phone = PairedDevices.ReadAndroidQuality();
+                androidVideo.SelectedItem = (object?)phone.Profile ?? androidVideo.Items[0];
+                androidAuto.Checked = phone.Automatic;
             }
             catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
             {
@@ -125,6 +157,9 @@ internal sealed partial class ShareWindow : Form
             if (switchingDisplay) args.Cancel = true;
         };
         FormClosed += (_, _) => {
+            tray.Visible = false;
+            tray.ContextMenuStrip.Dispose();
+            tray.Dispose();
             SystemEvents.SessionSwitch -= SessionChanged;
             restoreDelay.Dispose();
             expireComputers.Dispose();
@@ -236,6 +271,23 @@ internal sealed partial class ShareWindow : Form
         SetViewerControls(false);
     }
 
+    private void RestoreFromTray()
+    {
+        Show();
+        WindowState = restoreState;
+        Activate();
+        tray.Visible = false;
+    }
+
+    private void SaveAndroidQuality()
+    {
+        try { PairedDevices.SaveAndroidQuality(androidVideo.SelectedItem as VideoProfile, androidAuto.Checked); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            hostStatus.Text = $"Could not save Android quality. {e.Message}";
+        }
+    }
+
     private void SaveAccess()
     {
         if (loadingAccess) return;
@@ -273,7 +325,7 @@ internal sealed partial class ShareWindow : Form
         controlStatus.Text = "Control revoked. Screen sharing continues.";
     }
 
-    private const string ApplicationTitle = "Arcsec 0.67.0 preview";
+    private const string ApplicationTitle = "Arcsec 0.68.0 preview";
 
     private void RefreshCaptureDisplays()
     {
@@ -561,10 +613,12 @@ internal sealed partial class ShareWindow : Form
             if (!closing && !token.IsCancellationRequested && ReferenceEquals(operation, activity) && controlPanel.Visible)
                 deliveryStatus.Text = message;
         });
+        var phone = androidVideo.SelectedItem as VideoProfile;
+        bool phoneAdaptive = phone is null ? adaptive : androidAuto.Checked;
         await Task.Run(async () =>
         {
             using var capture = new HostVideo(profile, adaptive, videoStatus.Report, token, displayName, input, grant, captureDevice, internet);
-            using var pacing = profile.UseGpu ? FramePacingTimer.TryCreate() : null;
+            using var pacing = profile.UseGpu || phone is not null ? FramePacingTimer.TryCreate() : null;
             long lastReport = 0;
             int framesSent = 0;
             bool internetInvite = invitation is { IsInternet: true };
@@ -591,7 +645,9 @@ internal sealed partial class ShareWindow : Form
                 allowLargeHevc444: capture.AllowLargeHevc444, nearby: nearby, setHevc420: capture.SetHevc420,
                 confirmUnchanged: capture.ConfirmUnchanged, stillText: capture.StillText, internet: internet,
                 requestKeyFrame: capture.RequestKeyFrame, stageLatest: internet ? capture.StageLatest : null,
-                readCaret: input.ReadCaret, acceptedClient: accepted, internetTicket: internetTicket);
+                readCaret: input.ReadCaret, acceptedClient: accepted, internetTicket: internetTicket,
+                setAndroidVideo: (height60, height120) =>
+                    capture.SetAndroidVideo((phone ?? profile).ForAndroid(height60, height120), phoneAdaptive));
         });
     }
 
@@ -653,6 +709,8 @@ internal sealed partial class ShareWindow : Form
             hostStatus.Text = remember ? $"Pair viewer {peer} and share {SharedScreen}?"
                 : $"{(paired ? "Paired viewer" : "Viewer")} {peer} is asking to view {SharedScreen}.";
             allow.Enabled = decline.Enabled = true;
+            if (tray.Visible)
+                tray.ShowBalloonTip(10000, "Arcsec viewing request", "Open Arcsec to allow or decline.", ToolTipIcon.Info);
             return false;
         }, token);
         if (automatic)
@@ -983,6 +1041,7 @@ internal sealed partial class ShareWindow : Form
         autoAccess.Visible = autoControl.Visible = false;
         virtualScreen.Checked = virtualScreen.Visible = false;
         invitationPanel.Visible = viewingApproval.Visible = controlPanel.Visible = false;
+        androidVideo.Enabled = androidAuto.Enabled = !busy;
         create.Enabled = adapter.Enabled = viewerIp.Enabled = captureDisplay.Enabled = video.Enabled = autoVideo.Enabled = keepDisplayAwake.Enabled = !busy;
         stop.Enabled = busy;
         allow.Enabled = decline.Enabled = copy.Enabled = allowControl.Enabled = revokeControl.Enabled = false;

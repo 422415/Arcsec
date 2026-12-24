@@ -3,6 +3,7 @@ package org.arcsec.viewer;
 import android.graphics.*;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.Looper;
@@ -33,11 +34,11 @@ final class Playback {
     private FramePacer pacer;
     private final long[] durations=new long[240];
     private long measured,bytes,started,receivedPts;
-    private int shown,late;
+    private int shown,late,renderStart;
     private volatile Exception failure;
     private MediaCodec codec;
     private VideoConfig config;
-    private boolean adaptiveHevc;
+    private int adaptiveWidth,adaptiveHeight;
     private String description;
     private int width,height;
     private final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -51,6 +52,31 @@ final class Playback {
             caretX=p.caretX;caretY=p.caretY;
             this.format=format;
         }
+    }
+
+    static void chooseDecoder(LanSession session){
+        String mime=session.preferHevc?MediaFormat.MIMETYPE_VIDEO_HEVC:MediaFormat.MIMETYPE_VIDEO_AVC;
+        session.height60=1080;
+        for(MediaCodecInfo info:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
+            if(info.isEncoder() || !info.isHardwareAccelerated() ||
+                    !Arrays.asList(info.getSupportedTypes()).contains(mime))continue;
+            var video=info.getCapabilitiesForType(mime).getVideoCapabilities();
+            if(!video.isSizeSupported(1920,1080))continue;
+            session.decoderName=info.getName();
+            for(int h:new int[]{720,1080,1440,2160}){
+                if(h>1080 && !session.preferHevc)break;
+                int w=h*16/9;
+                if(h>1080 && video.areSizeAndRateSupported(w,h,60))session.height60=h;
+                if(h<=session.height60 && video.areSizeAndRateSupported(w,h,120))session.height120=h;
+            }
+            break;
+        }
+        session.log.event("Decoder limits at 60 / 120 fps (height) "+session.height60+" / "+session.height120);
+    }
+
+    static void preferRefresh(Surface surface,float hz){
+        if(hz>0 && surface.isValid())surface.setFrameRate(hz,Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
     }
 
     Playback(LanSession session,Surface target,Display display) {
@@ -91,11 +117,15 @@ final class Playback {
     private void format(int w,int h,String decoder){
         width=w;height=h;description=decoder;
         shown=late=0;bytes=0;measured=started=System.nanoTime();
+        renderStart=session.log.renderCount();
         display.size(w,h,decoder);
     }
 
-    private void open(VideoConfig next) throws IOException {
+    private void open(VideoConfig next,int fps) throws IOException {
         release();
+        int maxHeight=session.height60==0?1080:session.height60;
+        if(next.height>maxHeight || next.width>maxHeight*16/9)
+            throw new IOException("Video exceeds the phone’s negotiated decoder size.");
         config=next;
         String mime=next.hevc?MediaFormat.MIMETYPE_VIDEO_HEVC:MediaFormat.MIMETYPE_VIDEO_AVC;
         MediaFormat format=MediaFormat.createVideoFormat(mime,next.width,next.height);
@@ -103,14 +133,17 @@ final class Playback {
         if(next.csd1!=null)format.setByteBuffer("csd-1",ByteBuffer.wrap(next.csd1));
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,LanSession.MAX_FRAME);
         format.setInteger(MediaFormat.KEY_PRIORITY,0);
-        codec=MediaCodec.createDecoderByType(mime);
+        if(fps>0)format.setInteger(MediaFormat.KEY_OPERATING_RATE,fps);
+        codec=session.decoderName!=null && next.hevc==session.preferHevc
+                ?MediaCodec.createByCodecName(session.decoderName):MediaCodec.createDecoderByType(mime);
         MediaCodecInfo decoder=codec.getCodecInfo();
         MediaCodecInfo.CodecCapabilities caps=decoder.getCapabilitiesForType(mime);
-        adaptiveHevc=next.hevc && caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
-                && caps.getVideoCapabilities().isSizeSupported(1920,1080);
-        if(adaptiveHevc){
-            format.setInteger(MediaFormat.KEY_MAX_WIDTH,1920);
-            format.setInteger(MediaFormat.KEY_MAX_HEIGHT,1080);
+        adaptiveWidth=adaptiveHeight=0;
+        int maxW=Math.max(1920,next.width),maxH=Math.max(1080,next.height);
+        if(next.hevc && caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
+                && caps.getVideoCapabilities().isSizeSupported(maxW,maxH)){
+            format.setInteger(MediaFormat.KEY_MAX_WIDTH,adaptiveWidth=maxW);
+            format.setInteger(MediaFormat.KEY_MAX_HEIGHT,adaptiveHeight=maxH);
         }
         boolean lowLatency=caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency);
         if(lowLatency)format.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
@@ -124,6 +157,7 @@ final class Playback {
         codec.setOnFrameRenderedListener((source,pts,ns)->session.log.rendered(pts,ns,display.refreshPeriod()),
                 new Handler(Looper.getMainLooper()));
         codec.start();
+        preferRefresh(surface,session.displayHz);
         format(next.width,next.height,type+" · "+decoder.getName()+(decoder.isHardwareAccelerated()?" · hardware":" · software"));
     }
 
@@ -143,9 +177,9 @@ final class Playback {
                     if(next!=config){
                         // Adaptive Surface decoding needs the new parameter sets
                         // and the random access picture in a single input buffer.
-                        if(adaptiveHevc && config!=null && next.hevc &&
+                        if(config!=null && next.hevc && next.width<=adaptiveWidth && next.height<=adaptiveHeight &&
                                 (next.width!=config.width || next.height!=config.height))config=next;
-                        else {open(next);offset=next.slice;}
+                        else {open(next,p.fps);offset=next.slice;}
                     }
                 }
             }
@@ -228,9 +262,12 @@ final class Playback {
         double p50=durations[(n-1)/2]*1e-6,p95=durations[(95*n+99)/100-1]*1e-6;
         double fps=shown/seconds,mbps=bytes*8e-6/seconds;
         session.log.sample(now,fps,mbps,p50,p95,durations[(99*n+99)/100-1]*1e-6,late);
-        String summary=String.format(Locale.US,"%d × %d   ·   %.1f fps   ·   %.1f ms p95",width,height,fps,p95);
-        String detail=String.format(Locale.US,"%s  •  %.1f Mb/s%nViewer median %.1f ms  ·  %d skipped  ·  %d s",
-                description,mbps,p50,late,(now-started)/1_000_000_000L);
+        int renders=session.log.renderCount();
+        String summary=String.format(Locale.US,"%d × %d   ·   %.1f submitted fps",width,height,fps);
+        if(codec!=null)summary+=String.format(Locale.US,"   ·   %.1f Surface fps",(renders-renderStart)/seconds);
+        renderStart=renders;
+        String detail=String.format(Locale.US,"%s  •  %.1f Mb/s%nViewer median %.1f ms  ·  %.1f ms p95  ·  %d skipped  ·  %d s",
+                description,mbps,p50,p95,late,(now-started)/1_000_000_000L);
         String route=session.videoRoute();
         if(!route.isEmpty())detail+="\n"+route;
         display.stats(summary,detail);

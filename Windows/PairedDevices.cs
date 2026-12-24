@@ -19,6 +19,21 @@ internal sealed class PairedDevices
     public static readonly PairedDevices Host = new("paired-host.txt");
     public static readonly PairedDevices Viewer = new("paired-viewer.txt");
     private static readonly string AccessFile = Path.Combine(Root, "paired-access.txt");
+    private static readonly string AndroidFile = Path.Combine(Root, "android-quality.txt");
+
+    public static (VideoProfile? Profile, bool Automatic) ReadAndroidQuality()
+    {
+        if (!File.Exists(AndroidFile)) return (null, true);
+        var fields = File.ReadAllLines(AndroidFile);
+        return (VideoProfile.AndroidChoices.FirstOrDefault(p => p.Name == fields.ElementAtOrDefault(0)),
+            fields.ElementAtOrDefault(1) != "fixed");
+    }
+
+    public static void SaveAndroidQuality(VideoProfile? profile, bool automatic)
+    {
+        Directory.CreateDirectory(Root);
+        File.WriteAllLines(AndroidFile, [profile?.Name ?? "", automatic ? "auto" : "fixed"]);
+    }
 
     public static (bool View, bool Control) ReadAccess()
     {

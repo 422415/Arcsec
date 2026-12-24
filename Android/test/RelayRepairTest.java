@@ -180,8 +180,15 @@ public final class RelayRepairTest {
             candidate.candidates.putInt(0,1);
             set(session,"retry",candidate);
             set(session,"gathering",java.util.concurrent.CompletableFuture.completedFuture(null));
+            session.height60=2160;
+            session.height120=1440;
             session.requestVideo(true);
             byte[] sent=controls.toByteArray();
+            int codec=8;
+            while(codec<sent.length && sent[codec]!=26)codec+=13;
+            if(codec>=sent.length || codec<13 || sent[codec-13]!=42 ||
+                    ByteBuffer.wrap(sent).getInt(codec-12)!=((2160<<16)|1440))
+                throw new AssertionError("Missing Android video limits before HEVC selection");
             if(sent[sent.length-13+8]!=33)throw new AssertionError("Delayed UDP retry until first picture");
             byte[] record=ByteBuffer.allocate(41).putInt(0x17000001).putLong(0)
                 .put(20,(byte)(128+30)).put(40,(byte)1).array();

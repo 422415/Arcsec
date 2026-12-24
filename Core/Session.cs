@@ -93,7 +93,8 @@ public static class Session
         Func<bool>? confirmUnchanged = null, Func<Task<ReadOnlyMemory<byte>>>? stillText = null,
         Action? allowLargeHevc444 = null, NearbyPairing? nearby = null, Action<bool>? setHevc420 = null,
         bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null,
-        bool trialShortRefresh = false, Func<FramePointer?>? readCaret = null, TcpClient? acceptedClient = null, byte[]? internetTicket = null)
+        bool trialShortRefresh = false, Func<FramePointer?>? readCaret = null, TcpClient? acceptedClient = null, byte[]? internetTicket = null,
+        Action<int, int>? setAndroidVideo = null)
     {
         bool internetInvite = invitation is { IsInternet: true };
         if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
@@ -230,7 +231,7 @@ public static class Session
                 try
                 {
                     Task Input(CancellationToken ct) => ReceiveInputAsync(tls, grant, requestJpeg, setHevc444,
-                        allowLargeHevc444, receipts, () => Volatile.Write(ref viewerDrawsPointer, 1), ct, setHevc420);
+                        allowLargeHevc444, receipts, () => Volatile.Write(ref viewerDrawsPointer, 1), ct, setHevc420, setAndroidVideo);
                     if (direct?.Video is not null || retry is not null)
                         await RunDuplexAsync(Input, ct => RunDuplexAsync(
                             p => receipts.ProbeRelayAsync(tls, p), c => receipts.RunCopiesAsync(tls, c), ct), token);
@@ -1538,7 +1539,7 @@ public static class Session
 
     private static async Task ReceiveInputAsync(SslStream tls, InputGrant? grant, Action? requestJpeg,
         Action<bool>? setHevc444, Action? allowLargeHevc444, VideoReceipts receipts, Action allowPointer, CancellationToken stop,
-        Action<bool>? setHevc420)
+        Action<bool>? setHevc420, Action<int, int>? setAndroidVideo)
     {
         var packet = new byte[RemoteInput.WireSize];
         var meter = Stopwatch.StartNew();
@@ -1573,7 +1574,7 @@ public static class Session
                     or InputKind.ResumeUdp or InputKind.VideoArrived or InputKind.RelayRepair or InputKind.AcceptRelayWindow
                     or InputKind.AcceptRelayRefresh or InputKind.AcceptPathTiming or InputKind.AcceptDeliveryTiming or InputKind.AcceptWaitReason
                     or InputKind.RetryCandidate1 or InputKind.RetryCandidate2 or InputKind.RetryCandidate3
-                    or InputKind.DisplayedFrame or InputKind.LocalCursor or InputKind.TrackCaret or InputKind.RequestStillText)
+                    or InputKind.DisplayedFrame or InputKind.LocalCursor or InputKind.TrackCaret or InputKind.AndroidVideo or InputKind.RequestStillText)
                 {
                     if (permission == 0 && input.IsValid)
                     {
@@ -1613,8 +1614,14 @@ public static class Session
                             receipts.RequestUdp(input.ReceivedFrameCount);
                         else if (input.Kind == InputKind.VideoArrived)
                             receipts.Received(input.ReceivedFrameCount, direct: true);
+                        else if (input.Kind == InputKind.AndroidVideo)
+                        {
+                            setAndroidVideo?.Invoke(input.A, input.B);
+                            setAndroidVideo = null;
+                        }
                         else if (input.Kind is InputKind.AcceptHevc444 or InputKind.AcceptHevc420 or InputKind.RequestH264)
                         {
+                            setAndroidVideo = null;
                             setHevc444?.Invoke(input.Kind == InputKind.AcceptHevc444);
                             setHevc420?.Invoke(input.Kind == InputKind.AcceptHevc420);
                             receipts.ChooseCodec();
@@ -1693,7 +1700,7 @@ public static class Session
         await foreach (var item in input.WithCancellation(stop).ConfigureAwait(false))
         {
             if (!item.Event.IsValid || item.Event.Kind is InputKind.PointerOverlay or InputKind.AcceptHevc444 or InputKind.AcceptLargeHevc444
-                    or InputKind.AcceptMixedText or InputKind.AcceptLargeMixedText or InputKind.AcceptScroll
+                    or InputKind.AcceptMixedText or InputKind.AcceptLargeMixedText or InputKind.AcceptScroll or InputKind.AndroidVideo
                 || (item.Event.Kind is InputKind.RequestJpeg or InputKind.VideoReceived or InputKind.SparseVideo
                         or InputKind.RequestH264 or InputKind.DisplayedFrame or InputKind.LocalCursor or InputKind.RequestStillText
                     ? item.Permission != 0 : item.Permission == 0))

@@ -227,8 +227,14 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         if(hz>0)refreshPeriod=Math.round(1_000_000_000.0/hz);
     }
     @Override public long refreshPeriod(){return refreshPeriod;}
-    @Override public void surfaceCreated(SurfaceHolder holder){updateRefresh();created.countDown();}
-    @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h){}
+    @Override public void surfaceCreated(SurfaceHolder holder){
+        Playback.preferRefresh(holder.getSurface(),session.displayHz);
+        updateRefresh();
+        created.countDown();
+    }
+    @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h){
+        Playback.preferRefresh(holder.getSurface(),session.displayHz);
+    }
     @Override public void surfaceDestroyed(SurfaceHolder holder){if(!closed)lost.run();}
     Surface awaitSurface() throws Exception {
         if(!created.await(5,TimeUnit.SECONDS) || closed || !surface.getHolder().getSurface().isValid())
@@ -311,8 +317,15 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         cursor.invalidate();
     }
     @Override public void stats(String summary,String data){
-        post(()->{if(!closed){updateRefresh();metrics.setText(summary+"   ·   "+Math.round(1e9/refreshPeriod)+" Hz");detail.setText(data+"\nReceived frame to display queue   ·   "+
-                (session.inputGrant()==0?"View only":"Touch, keyboard and mouse on"));}});
+        post(()->{
+            if(closed)return;
+            updateRefresh();
+            long hz=Math.round(1e9/refreshPeriod);
+            String requested=session.displayHz>0 && hz!=Math.round(session.displayHz)?" (120 requested)":"";
+            metrics.setText(summary+"   ·   "+hz+" Hz display"+requested);
+            detail.setText(data+"\nReceived frame to display queue   ·   "+
+                    (session.inputGrant()==0?"View only":"Touch, keyboard and mouse on"));
+        });
     }
 
     @Override public void onWindowFocusChanged(boolean focus){
