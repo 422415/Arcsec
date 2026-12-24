@@ -164,6 +164,14 @@ final class RemoteControls {
     void pointer(long grant,int kind,float u,float v){
         send(grant,kind,coordinate(u),coordinate(v));
     }
+    void click(long grant,float u,float v,boolean right,Runnable sent){
+        int x=coordinate(u),y=coordinate(v),down=right?4:2;
+        enqueue(()->{
+            session.control(grant,down,x,y);
+            session.control(grant,down+1,x,y);
+            if(sent!=null)sent.run();
+        });
+    }
     void wheel(long grant,int delta){
         if(delta!=0)send(grant,8,Math.max(-1200,Math.min(1200,delta)),0);
     }

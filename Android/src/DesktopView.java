@@ -7,6 +7,7 @@ import android.widget.*;
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import org.arcsec.viewer.DesktopGesture.KeyboardTap;
 import static org.arcsec.viewer.DesktopGesture.Mode.*;
 import static org.arcsec.viewer.Style.*;
 
@@ -24,6 +25,8 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     private final DesktopGesture touch;
     private int secondPointer;
     private float lastTapU=-1,lastTapV;
+    private volatile KeyboardTap keyboardTap;
+    private final Runnable endTap=this::cancelKeyboardTap;
     // Store the center in desktop coordinates so the keyboard can resize in several steps.
     private static final class Viewport {
         float u=.5f,v=.5f,zoom=1;
@@ -175,7 +178,14 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     private boolean visiblePoint(float x,float y){
         return x>=0 && y>=0 && x>=u(0) && x<=u(screen.getWidth()) && y>=v(0) && y<=v(screen.getHeight());
     }
+    private void cancelKeyboardTap(){
+        if(keyboardTap==null)return;
+        keyboardTap=null;
+        removeCallbacks(endTap);
+        session.followCaret=keyboard.showing();
+    }
     private void openKeyboard(){
+        cancelKeyboardTap();
         updatePermission();
         if(permission==0 || !hasWindowFocus() || keyboard.showing())return;
         cancelTouch();
@@ -193,6 +203,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         setControls(false);
     }
     boolean dismissKeyboard(){
+        cancelKeyboardTap();
         if(!keyboard.showing())return false;
         session.followCaret=false;
         keyboard.dismiss();
@@ -264,14 +275,27 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         if(pointerX!=x || pointerY!=y){
             pointerX=x;pointerY=y;cursor.postInvalidateOnAnimation();
         }
-        if(caretX!=previousCaretX || caretY!=previousCaretY){
-            previousCaretX=caretX;previousCaretY=caretY;
-            if(caretX>=0 && caretY>=0 && session.followCaret)
-                post(()->followCaret(caretX/65535f,caretY/65535f));
+        boolean moved=caretX!=previousCaretX || caretY!=previousCaretY;
+        previousCaretX=caretX;previousCaretY=caretY;
+        KeyboardTap tap=keyboardTap;
+        if(tap!=null){
+            KeyboardTap.Result result=tap.picture(arrived,x,y,caretX,caretY);
+            if(result!=KeyboardTap.Result.WAIT)post(()->{
+                if(keyboardTap!=tap || closed || !hasWindowFocus() || tap.grant!=session.inputGrant())return;
+                cancelKeyboardTap();
+                if(result==KeyboardTap.Result.HIDE)dismissKeyboard();
+                else if(keyboard.showing())followCaret(caretX/65535f,caretY/65535f);
+                else{
+                    lastTapU=caretX/65535f;lastTapV=caretY/65535f;
+                    openKeyboard();
+                }
+            });
+        }else if(moved && caretX>=0 && caretY>=0 && session.followCaret){
+            post(()->followCaret(caretX/65535f,caretY/65535f));
         }
     }
     private void followCaret(float x,float y){
-        if(closed || !keyboard.showing() || touch.mode!=IDLE || permission!=session.inputGrant())return;
+        if(closed || keyboardTap!=null || !keyboard.showing() || touch.mode!=IDLE || permission!=session.inputGrant())return;
         // Keep the line steady while typing. Recenter as the caret nears an
         // edge or jumps to a different field, keeping the user's zoom level.
         float w=screen.getWidth(),h=screen.getHeight();
@@ -296,7 +320,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     }
     private boolean mouse(MotionEvent e){
         if(!hasWindowFocus() || !input.mouse(e,surface,screen.getWidth(),screen.getHeight()))return false;
-        if(e.getActionMasked()==MotionEvent.ACTION_DOWN)lastTapU=-1;
+        if(e.getActionMasked()==MotionEvent.ACTION_DOWN){cancelKeyboardTap();lastTapU=-1;}
         return true;
     }
     @Override public boolean onGenericMotionEvent(MotionEvent e){
@@ -350,10 +374,15 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     private void click(long grant,float x,float y,boolean right){
         keyboard.finishComposition();
         float px=u(x),py=v(y);
-        if(!right){lastTapU=px;lastTapV=py;}
-        int down=right?4:2;
-        input.pointer(grant,down,px,py);
-        input.pointer(grant,down+1,px,py);
+        if(right){input.click(grant,px,py,true,null);return;}
+        updatePermission();
+        if(grant==0 || grant!=permission)return;
+        lastTapU=px;lastTapV=py;
+        KeyboardTap tap=new KeyboardTap(grant,px,py);
+        keyboardTap=tap;
+        input.click(grant,px,py,false,()->tap.sentAt=System.nanoTime());
+        session.followCaret=true;
+        postDelayed(endTap,850);
     }
     @Override public boolean onTouchEvent(MotionEvent e){
         if(mouse(e))return true;
@@ -363,6 +392,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         }
         float x=e.getX(),y=e.getY(),span=0;
         if(action==MotionEvent.ACTION_DOWN){
+            cancelKeyboardTap();
             cancelTouch();
             if(y>=screen.getHeight())return false;
             long grant=inside(x,y)?session.inputGrant():0;
