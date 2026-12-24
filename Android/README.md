@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use Arcsec 0.51.0 with the Windows 0.65.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use Arcsec 0.52.0 with the Windows 0.65.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.51.0 over versions 0.1.1 through 0.50.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.52.0 over versions 0.1.1 through 0.51.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -13,7 +13,7 @@ Install 0.51.0 over versions 0.1.1 through 0.50.0 with the same signing key to k
 3. Compare all eight digits. If they match, choose **Match and share** on the PC and **Match and connect** on the phone. Cancel if they differ. You need a way to see both screens for this step.
 4. Leave Arcsec running on the unlocked PC. Tap **Connect** under **Saved PCs** to return. If you clicked **Stop sharing**, click **Start sharing** on the host first. If either address changes, forget the pairing on both devices and pair again.
 
-Paired devices can view and use an attached keyboard and mouse automatically. Clear **Allow keyboard and mouse automatically** on the PC for view-only access. **Revoke control** stops input now and disables automatic control for future sessions. Clear **Automatically allow viewing** to require host approval each time. The host saves both choices. You can also turn off **Use attached keyboard and mouse when allowed** on the phone.
+Paired phones can [control the desktop](#while-watching) with touch, the on-screen keyboard or attached devices. Clear **Allow keyboard and mouse automatically** on the PC for view-only access. **Revoke control** stops input now and disables automatic control for future sessions. Clear **Automatically allow viewing** to require host approval each time. The host saves both choices. You can also turn off **Use touch, keyboard and mouse when allowed by the PC** on the phone.
 
 The host remembers one viewer. To keep an existing pairing, open **Use an invitation code** on the host, enter the phone address shown in Arcsec and create a one-time invitation. On the phone enter the host address and the private invitation code. Approve viewing on the PC.
 
@@ -65,7 +65,19 @@ On supported phones, **Kernel timestamps** counts UDP datagrams with a receive t
 
 ## While watching
 
-Pinch to zoom, drag to pan and tap to show **Fit**, **Stats** and **Disconnect**. Touch controls the view. Use an attached mouse and physical keyboard for remote input. F12 releases held buttons and keys. Going into the background closes the session. The dot follows the host cursor.
+Pinch to zoom up to 6×. Drag with one finger to pan the enlarged picture. Choose **Fit** to see the whole desktop again. In view-only sessions, including one-time invitations, tap the picture to show the toolbar. Zoom and pan stay on your phone.
+
+When the paired PC allows control, tap **Controls** to show the toolbar. Hold **Controls** to move it to the opposite edge if it covers something.
+
+| Action | Gesture |
+| --- | --- |
+| Click or double-click | Tap once or twice. |
+| Right-click | Hold until the long press registers, then lift. |
+| Drag an item or select text | Hold, move your finger, then lift. |
+| Scroll a page | Swipe vertically with two fingers over the page at any zoom. At **Fit**, a one-finger swipe also scrolls. |
+| Type or use a shortcut | Tap **Keyboard** on the toolbar. Tap **Alt+Tab** directly, or select **Ctrl**, **Alt** or **Shift** before the next key. Tap a selected modifier again to cancel it. |
+
+Swipe the keyboard row sideways for arrows, editing keys, **PgUp**, **PgDn** and **F1–F11**. Typing uses a US PC layout. **Done** or Back closes the keyboard. On an attached keyboard, **F12** releases held buttons and keys. The dot follows the PC cursor. Leaving Arcsec closes the session.
 
 The viewer defaults to H.264. To compare codecs, play the same minute of motion twice with **Prefer HEVC 4:2:0** off and then on. Reconnect after changing the setting. Check **Stats** for the actual decoder. Automatic quality keeps HEVC across network interruptions. If the HEVC encoder fails, Windows can switch to H.264. Windows can also fall back to JPEG if hardware encoding fails. If HEVC fails on your phone, clear the preference. Video uses MediaCodec directly on a SurfaceView.
 
@@ -73,7 +85,7 @@ The overlay counts pictures submitted to the display queue per second. Its p95 c
 
 ## Copying a log
 
-Tap the desktop and select **Copy logs**, or use the same button on the connection screen or after a disconnect. Paste the text into your chat. Copy before trying another connection. Only the latest attempt is kept in memory, and closing the app process clears it.
+Choose **Copy logs** on the viewer toolbar, on the connection screen or after a disconnect. Paste the text into your chat. Copy before trying another connection. Only the latest attempt is kept in memory, and closing the app process clears it.
 
 The report includes the app version, phone model, Android version, connection steps, error types, decoder, totals and up to 30 recent timing intervals. Each row shows the elapsed time at the end of the interval, submitted fps, payload bitrate, viewer p50/p95/p99, longest receive and submit gaps, and skipped pictures. With the 0.9.0 host, the longest receive gap in each interval is paired with that frame’s host send interval, capture and encoding times, previous socket write, frame limit, target bitrate, pending frames and prior receipt delay. A zero can mean a measurement was unavailable. Addresses, PC names, pairing numbers, invitation codes, input and desktop content are excluded. The app never uploads the report.
 

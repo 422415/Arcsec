@@ -17,15 +17,24 @@ final class RemoteControls {
             new ArrayBlockingQueue<>(64),r->new Thread(r,"Arcsec input"));
     private int buttons;
     private long lastMove;
+    private volatile int generation;
 
     RemoteControls(LanSession session){this.session=session;}
 
     private void send(int kind,int a,int b){
-        long grant=kind==11?session.releaseGrant():session.inputGrant();
-        if(grant==0 || writer.isShutdown())return;
+        send(session.inputGrant(),kind,a,b);
+    }
+
+    private void send(long grant,int kind,int a,int b){
+        if(grant!=0)enqueue(()->session.control(grant,kind,a,b));
+    }
+    private interface Command {void write() throws IOException,InterruptedException;}
+    private void enqueue(Command command){
+        if(writer.isShutdown())return;
         try{
             writer.execute(()->{
-                try {session.control(grant,kind,a,b);}
+                try {command.write();}
+                catch(InterruptedException e){Thread.currentThread().interrupt();}
                 catch(IOException e){session.close();}
             });
         }catch(RejectedExecutionException full){
@@ -36,18 +45,25 @@ final class RemoteControls {
 
     void release(){
         buttons=0;
+        generation++;
         writer.getQueue().clear();
-        send(11,0,0);
+        send(session.releaseGrant(),11,0,0);
     }
     void close(){writer.shutdownNow();}
 
     boolean key(KeyEvent e){
         if(session.inputGrant()==0 || e.getDeviceId()==-1 || e.getAction()==KeyEvent.ACTION_MULTIPLE)return false;
-        int k=e.getKeyCode();
+        if(e.getKeyCode()==KeyEvent.KEYCODE_F12){release();return true;}
+        int vk=virtualKey(e.getKeyCode());
+        if(vk==0)return false;
+        send(e.getAction()==KeyEvent.ACTION_DOWN?9:10,vk,0);
+        return true;
+    }
+
+    static int virtualKey(int k){
         int vk;
         if(k>=KeyEvent.KEYCODE_A && k<=KeyEvent.KEYCODE_Z)vk=0x41+k-KeyEvent.KEYCODE_A;
         else if(k>=KeyEvent.KEYCODE_0 && k<=KeyEvent.KEYCODE_9)vk=0x30+k-KeyEvent.KEYCODE_0;
-        else if(k==KeyEvent.KEYCODE_F12){release();return true;}
         else if(k>=KeyEvent.KEYCODE_F1 && k<=KeyEvent.KEYCODE_F11)vk=0x70+k-KeyEvent.KEYCODE_F1;
         else vk=switch(k){
             case KeyEvent.KEYCODE_DEL -> 8;
@@ -81,9 +97,58 @@ final class RemoteControls {
             case KeyEvent.KEYCODE_APOSTROPHE -> 0xde;
             default -> 0;
         };
-        if(vk==0)return false;
-        send(e.getAction()==KeyEvent.ACTION_DOWN?9:10,vk,0);
-        return true;
+        return vk;
+    }
+
+    // The modifier buttons latch locally. A whole chord belongs to the same displayed grant.
+    static final int SHIFT=256,CTRL=512,ALT=1024;
+    void keys(long grant,int... chords){
+        if(grant==0 || grant!=session.inputGrant())return;
+        int current=generation;
+        enqueue(()->{
+            for(int i=0;i<chords.length;i++){
+                // Pace multi-character IME commits within the host's shared input/receipt budget.
+                if(i>0)Thread.sleep(42);
+                if(current!=generation || grant!=session.inputGrant())return;
+                int chord=chords[i];
+                if((chord&CTRL)!=0)session.control(grant,9,17,0);
+                if((chord&ALT)!=0)session.control(grant,9,18,0);
+                if((chord&SHIFT)!=0)session.control(grant,9,16,0);
+                session.control(grant,9,chord&255,0);
+                session.control(grant,10,chord&255,0);
+                if((chord&SHIFT)!=0)session.control(grant,10,16,0);
+                if((chord&ALT)!=0)session.control(grant,10,18,0);
+                if((chord&CTRL)!=0)session.control(grant,10,17,0);
+            }
+        });
+    }
+
+    // Arcsec sends Windows virtual keys. The two punctuation rows follow a US PC layout.
+    static int character(char c){
+        if(c>='a' && c<='z')return c-'a'+'A';
+        if(c>='A' && c<='Z')return SHIFT|c;
+        if(c>='0' && c<='9' || c==' ' || c=='\t' || c=='\r' || c=='\b')return c;
+        if(c=='\n')return 13;
+        int digit=")!@#$%^&*(".indexOf(c);
+        if(digit>=0)return SHIFT|('0'+digit);
+        int i=";=,-./`[\\]'".indexOf(c);
+        boolean shifted=i<0;
+        if(shifted)i=":+<_>?~{|}\"".indexOf(c);
+        if(i<0)return 0;
+        return (shifted?SHIFT:0) | (i<7?0xba+i:0xdb+i-7);
+    }
+
+    static float relative(float value,float center,float offset,float size){
+        return .5f+(value-center-offset)/size;
+    }
+    static int coordinate(float fraction){
+        return Math.round(65535*Math.max(0,Math.min(1,fraction)));
+    }
+    void pointer(long grant,int kind,float u,float v){
+        send(grant,kind,coordinate(u),coordinate(v));
+    }
+    void wheel(long grant,int delta){
+        if(delta!=0)send(grant,8,Math.max(-1200,Math.min(1200,delta)),0);
     }
 
     boolean mouse(MotionEvent e,View surface,int w,int h){
@@ -92,10 +157,10 @@ final class RemoteControls {
         if(action==MotionEvent.ACTION_CANCEL){release();return true;}
         float sw=surface.getWidth()*surface.getScaleX(),sh=surface.getHeight()*surface.getScaleY();
         if(sw<=0 || sh<=0)return false;
-        float u=.5f+(e.getX()-w*.5f-surface.getTranslationX())/sw;
-        float v=.5f+(e.getY()-h*.5f-surface.getTranslationY())/sh;
+        float u=relative(e.getX(),w*.5f,surface.getTranslationX(),sw);
+        float v=relative(e.getY(),h*.5f,surface.getTranslationY(),sh);
         if(buttons==0 && (u<0 || u>1 || v<0 || v>1))return false;
-        int x=Math.round(65535*Math.max(0,Math.min(1,u))),y=Math.round(65535*Math.max(0,Math.min(1,v)));
+        int x=coordinate(u),y=coordinate(v);
         int next=action==MotionEvent.ACTION_UP?0:e.getButtonState()&7;
         for(int i=0;i<3;i++){
             int bit=1<<i;
@@ -105,7 +170,7 @@ final class RemoteControls {
         if(action==MotionEvent.ACTION_SCROLL){
             int wheel=Math.round(e.getAxisValue(MotionEvent.AXIS_VSCROLL)*120);
             send(1,x,y);
-            if(wheel!=0)send(8,Math.max(-1200,Math.min(1200,wheel)),0);
+            wheel(session.inputGrant(),wheel);
         }else if((action==MotionEvent.ACTION_MOVE || action==MotionEvent.ACTION_HOVER_MOVE)
                 && e.getEventTime()-lastMove>=8){
             lastMove=e.getEventTime();

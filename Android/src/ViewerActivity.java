@@ -61,6 +61,7 @@ public final class ViewerActivity extends Activity {
     }
     @Override public void onBackPressed(){back();}
     private void back(){
+        if(current!=null && current.desktop!=null && current.desktop.dismissKeyboard())return;
         if(current!=null)end(current,"Disconnected.");
         else finish();
     }
@@ -151,7 +152,7 @@ public final class ViewerActivity extends Activity {
         body.addView(style.button("Enter LAN address or invitation",false,this::manual),fill());
         style.space(body,20);
         body.addView(style.label("Viewer settings",17,INK,true));
-        option(body,"control","Use attached keyboard and mouse when allowed",true);
+        option(body,"control","Use touch, keyboard and mouse when allowed by the PC",true);
         option(body,"hevc","Prefer HEVC 4:2:0 instead of H.264",false);
         local=style.label("",13,DIM,false);local.setGravity(Gravity.CENTER);
         style.space(body,14);body.addView(local,fill());style.space(body,16);
@@ -486,7 +487,7 @@ public final class ViewerActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event){
-        if(current!=null && current.desktop!=null && hasWindowFocus() && current.desktop.input.key(event))return true;
+        if(current!=null && current.desktop!=null && hasWindowFocus() && current.desktop.key(event))return true;
         return super.dispatchKeyEvent(event);
     }
 

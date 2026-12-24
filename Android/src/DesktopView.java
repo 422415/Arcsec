@@ -7,30 +7,36 @@ import android.widget.*;
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import static org.arcsec.viewer.DesktopGesture.Mode.*;
 import static org.arcsec.viewer.Style.*;
 
 final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, Playback.Display {
+    private final FrameLayout screen;
     private final SurfaceView surface;
     private final Cursor cursor;
     private final CountDownLatch created=new CountDownLatch(1);
     private final Runnable lost;
-    private final LinearLayout controls;
-    private final TextView metrics,detail,waiting;
-    private final Button stats;
+    private final HorizontalScrollView controls;
+    private final TextView metrics,detail,waiting,hint;
+    private final Button stats,menu,keys;
+    private final RemoteKeyboard keyboard;
+    private final DesktopGesture touch;
     final RemoteControls input;
     private final LanSession session;
     private int width=1920,height=1080;
-    private float lastX,lastY,lastGap,downX,downY;
-    private boolean tap,showStats=true;
+    private boolean showStats=true,imeVisible;
+    private long permission,lastDrag;
     private volatile boolean waitingForFrame=true;
     private volatile boolean closed;
     private volatile long lastFrame,refreshPeriod=16_666_667L;
     private volatile int pointerX=-1,pointerY=-1;
     private final Runnable hide=()->setControls(false);
+    private final Runnable hold=this::holdTouch;
     private final Runnable check=new Runnable(){
         public void run(){
             if(closed)return;
             removeCallbacks(this);
+            updatePermission();
             waitingForFrame=System.nanoTime()-lastFrame>1_500_000_000L;
             waiting.setVisibility(waitingForFrame?VISIBLE:GONE);
             if(waitingForFrame){
@@ -48,38 +54,78 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         this.session=session;
         input=new RemoteControls(session);
         Style s=new Style(context);
+        touch=new DesktopGesture(ViewConfiguration.get(context).getScaledTouchSlop(),s.dp(36));
         setBackgroundColor(Color.BLACK);
         setKeepScreenOn(true);
+        LinearLayout column=s.column();
+        addView(column,new LayoutParams(-1,-1));
+        screen=new FrameLayout(context);
+        column.addView(screen,new LinearLayout.LayoutParams(-1,0,1));
+        keyboard=new RemoteKeyboard(context,input,this::dismissKeyboard);
+        column.addView(keyboard,fill());
+        setOnApplyWindowInsetsListener((v,i)->{
+            boolean visible=i.isVisible(WindowInsets.Type.ime());
+            if(imeVisible && !visible)dismissKeyboard();
+            imeVisible=visible;
+            setPadding(0,0,0,i.getInsets(WindowInsets.Type.ime()).bottom);
+            android.graphics.Insets b=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+            keyboard.setPadding(b.left+s.dp(4),s.dp(4),b.right+s.dp(4),s.dp(4)+(visible?0:b.bottom));
+            return i;
+        });
         surface=new SurfaceView(context);
         surface.getHolder().setFixedSize(width,height);
         surface.getHolder().addCallback(this);
-        addView(surface,new LayoutParams(-1,-1,Gravity.CENTER));
+        screen.addView(surface,new LayoutParams(-1,-1,Gravity.CENTER));
         cursor=new Cursor(context);
-        addView(cursor,new LayoutParams(-1,-1));
+        screen.addView(cursor,new LayoutParams(-1,-1));
         waiting=s.label("Opening desktop…",16,INK,true);
         waiting.setBackgroundColor(BG);
         waiting.setGravity(Gravity.CENTER);
-        addView(waiting,new LayoutParams(-1,-1));
+        screen.addView(waiting,new LayoutParams(-1,-1));
+        screen.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            if(r-l!=or-ol || b-t!=ob-ot)resize();
+        });
 
         LinearLayout chrome=s.column();
         insets(chrome,s.dp(10));
-        controls=s.row();controls.setBackground(s.box(0xf2101d29,19));
-        controls.setPadding(s.dp(10),s.dp(6),s.dp(6),s.dp(6));
-        TextView title=s.label(host,16,INK,true);title.setSingleLine();
-        controls.addView(title,flex());s.space(controls,6);
-        controls.addView(s.button("Fit",false,this::fit));s.space(controls,5);
+        controls=new HorizontalScrollView(context);
+        controls.setFillViewport(true);
+        controls.setBackground(s.box(0xf2101d29,19));
+        LinearLayout row=s.row();
+        row.setPadding(s.dp(10),s.dp(6),s.dp(6),s.dp(6));
+        controls.addView(row);
+        TextView title=s.label(host,16,INK,true);title.setSingleLine();title.setMaxWidth(s.dp(160));
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(title,flex());s.space(row,6);
+        keys=s.button("View only",false,this::openKeyboard);
+        keys.setEnabled(false);
+        row.addView(keys);s.space(row,5);
+        row.addView(s.button("Fit",false,this::fit));s.space(row,5);
         stats=s.button("Stats on",false,this::toggleStats);
-        controls.addView(stats);s.space(controls,5);
-        controls.addView(s.button("Copy logs",false,copyLogs));s.space(controls,5);
-        controls.addView(s.button("Disconnect",true,leave));
+        row.addView(stats);s.space(row,5);
+        row.addView(s.button("Copy logs",false,copyLogs));s.space(row,5);
+        row.addView(s.button("Disconnect",true,leave));s.space(row,5);
+        row.addView(s.button("Hide",false,hide));
         chrome.addView(controls,fill());s.space(chrome,6);
+        menu=s.button("Controls",false,this::performClick);
+        menu.setAlpha(.85f);
+        LayoutParams edge=new LayoutParams(-2,-2,Gravity.END|Gravity.CENTER_VERTICAL);
+        edge.setMargins(s.dp(8),0,s.dp(8),0);
+        screen.addView(menu,edge);
+        menu.setOnLongClickListener(v->{
+            boolean atEnd=(edge.gravity&Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK)==Gravity.END;
+            edge.gravity=(atEnd?Gravity.START:Gravity.END)|Gravity.CENTER_VERTICAL;
+            menu.setLayoutParams(edge);
+            return true;
+        });
+        hint=s.label("View only  ·  Pinch to zoom, drag to pan",13,TEAL,false);
         metrics=s.label("Waiting for video…",13,INK,true);
-        detail=s.label("Pinch to zoom. Drag to pan. Tap to show controls.",13,DIM,false);
-        for(TextView t:new TextView[]{metrics,detail}){
+        detail=s.label("",13,DIM,false);
+        for(TextView t:new TextView[]{hint,metrics,detail}){
             t.setBackground(s.box(0xd50b151f,11));t.setPadding(s.dp(11),s.dp(6),s.dp(11),s.dp(6));
             chrome.addView(t,-2,-2);s.space(chrome,4);
         }
-        addView(chrome,new LayoutParams(-1,-2,Gravity.TOP));
+        screen.addView(chrome,new LayoutParams(-1,-2,Gravity.TOP));
         setControls(true);
     }
     private void toggleStats(){
@@ -88,11 +134,49 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         setControls(true);
     }
     private void setControls(boolean visible){
+        if(visible && controls.getVisibility()!=VISIBLE)controls.scrollTo(0,0);
         controls.setVisibility(visible?VISIBLE:GONE);
+        hint.setVisibility(visible?VISIBLE:GONE);
+        menu.setVisibility(!visible && permission!=0 && !keyboard.showing()?VISIBLE:GONE);
         detail.setVisibility(visible && showStats?VISIBLE:GONE);
-        metrics.setVisibility(showStats?VISIBLE:GONE);
+        metrics.setVisibility(showStats && !keyboard.showing()?VISIBLE:GONE);
         removeCallbacks(hide);
         if(visible)postDelayed(hide,4700);
+    }
+
+    private void updatePermission(){
+        long current=session.inputGrant();
+        if(current==permission)return;
+        if(permission!=0)releaseInput();
+        permission=current;
+        keys.setEnabled(current!=0);
+        keys.setText(current==0?"View only":"Keyboard");
+        hint.setText(current==0?"View only  ·  Pinch to zoom, drag to pan":
+                "Tap to click  ·  Hold for right click or drag  ·  Pinch to zoom  ·  Swipe with two fingers to scroll");
+        setControls(true);
+    }
+
+    private void openKeyboard(){
+        updatePermission();
+        if(permission==0 || !hasWindowFocus())return;
+        cancelTouch();
+        keyboard.open(permission);
+        setControls(false);
+    }
+    boolean dismissKeyboard(){
+        if(!keyboard.showing())return false;
+        keyboard.dismiss();
+        input.release();
+        setControls(false);
+        return true;
+    }
+    private void releaseInput(){
+        cancelTouch();
+        if(!dismissKeyboard())input.release();
+    }
+    boolean key(KeyEvent event){
+        if(event.getKeyCode()==KeyEvent.KEYCODE_F12){cancelTouch();dismissKeyboard();}
+        return input.key(event);
     }
 
     private void updateRefresh(){
@@ -110,16 +194,26 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         return surface.getHolder().getSurface();
     }
     void finish(){
+        cancelTouch();
+        dismissKeyboard();
         input.close();
         closed=true;created.countDown();removeCallbacks(check);removeCallbacks(hide);
         setKeepScreenOn(false);
     }
-    @Override protected void onSizeChanged(int w,int h,int oldW,int oldH){fit();}
-    private void fit(){
-        int w=getWidth(),h=getHeight();
+    private void resize(){
+        cancelTouch();
+        int w=screen.getWidth(),h=screen.getHeight();
         if(w<1 || h<1)return;
         float k=Math.min((float)w/width,(float)h/height);
-        surface.setLayoutParams(new LayoutParams(Math.round(width*k),Math.round(height*k),Gravity.CENTER));
+        int sw=Math.round(width*k),sh=Math.round(height*k);
+        if(surface.getWidth()>0 && surface.getHeight()>0){
+            translate(surface.getTranslationX()*sw/surface.getWidth(),surface.getTranslationY()*sh/surface.getHeight(),
+                    sw*surface.getScaleX(),sh*surface.getScaleY());
+        }
+        surface.setLayoutParams(new LayoutParams(sw,sh,Gravity.CENTER));
+        cursor.invalidate();
+    }
+    private void fit(){
         surface.setScaleX(1);surface.setScaleY(1);
         surface.setTranslationX(0);surface.setTranslationY(0);cursor.invalidate();
     }
@@ -127,7 +221,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         post(()->{
             if(closed)return;
             if(width!=w || height!=h){
-                width=w;height=h;surface.getHolder().setFixedSize(w,h);fit();
+                width=w;height=h;surface.getHolder().setFixedSize(w,h);fit();resize();
             }
             metrics.setText(w+" × "+h+"   ·   "+decoder);
         });
@@ -141,48 +235,124 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     }
     @Override public void stats(String summary,String data){
         post(()->{if(!closed){updateRefresh();metrics.setText(summary+"   ·   "+Math.round(1e9/refreshPeriod)+" Hz");detail.setText(data+"\nReceived frame to display queue   ·   "+
-                (session.inputGrant()==0?"View only":"Mouse and keyboard on"));}});
+                (session.inputGrant()==0?"View only":"Touch, keyboard and mouse on"));}});
     }
 
     @Override public void onWindowFocusChanged(boolean focus){
         super.onWindowFocusChanged(focus);
-        if(!focus)input.release();
+        if(!focus)releaseInput();
+    }
+    private boolean mouse(MotionEvent e){
+        return hasWindowFocus() && input.mouse(e,surface,screen.getWidth(),screen.getHeight());
     }
     @Override public boolean onGenericMotionEvent(MotionEvent e){
-        return (hasWindowFocus() && input.mouse(e,surface,getWidth(),getHeight())) || super.onGenericMotionEvent(e);
+        return mouse(e) || super.onGenericMotionEvent(e);
     }
-    @Override public boolean performClick(){super.performClick();setControls(controls.getVisibility()!=VISIBLE);return true;}
+    @Override public boolean performClick(){
+        super.performClick();
+        if(!dismissKeyboard())setControls(controls.getVisibility()!=VISIBLE);
+        return true;
+    }
+
+    private float u(float x){
+        return RemoteControls.relative(x,screen.getWidth()/2f,surface.getTranslationX(),surface.getWidth()*surface.getScaleX());
+    }
+    private float v(float y){
+        return RemoteControls.relative(y,screen.getHeight()/2f,surface.getTranslationY(),surface.getHeight()*surface.getScaleY());
+    }
+    private boolean inside(float x,float y){
+        return u(x)>=0 && u(x)<=1 && v(y)>=0 && v(y)<=1;
+    }
+    private void holdTouch(){
+        if(touch.mode==TAP && touch.grant!=0 && touch.grant==session.inputGrant()){
+            touch.mode=HOLD;
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        }
+    }
+    private void cancelTouch(){
+        removeCallbacks(hold);
+        if(touch.mode==DRAG)input.release();
+        touch.mode=IDLE;
+    }
+    private void translate(float tx,float ty,float w,float h){
+        float dx=Math.max(0,(w-screen.getWidth())/2);
+        float dy=Math.max(0,(h-screen.getHeight())/2);
+        surface.setTranslationX(Math.max(-dx,Math.min(dx,tx)));
+        surface.setTranslationY(Math.max(-dy,Math.min(dy,ty)));
+    }
+    private void transform(float x,float y,float span){
+        float old=surface.getScaleX();
+        float z=touch.span>0 && span>0?Math.max(1,Math.min(6,old*span/touch.span)):old;
+        float cx=screen.getWidth()/2f,cy=screen.getHeight()/2f;
+        float tx=x-cx-(touch.x-cx-surface.getTranslationX())*z/old;
+        float ty=y-cy-(touch.y-cy-surface.getTranslationY())*z/old;
+        surface.setScaleX(z);surface.setScaleY(z);
+        translate(tx,ty,surface.getWidth()*z,surface.getHeight()*z);
+        touch.x=x;touch.y=y;touch.span=span;
+        cursor.invalidate();
+    }
     @Override public boolean onTouchEvent(MotionEvent e){
-        if(hasWindowFocus() && input.mouse(e,surface,getWidth(),getHeight()))return true;
-        float x=e.getX(),y=e.getY(),span=0;
+        if(mouse(e))return true;
         int action=e.getActionMasked();
-        if(action==MotionEvent.ACTION_DOWN){tap=true;downX=x;downY=y;}
-        if(e.getPointerCount()>1){
-            tap=false;
+        if(!hasWindowFocus() || action==MotionEvent.ACTION_CANCEL || e.getPointerCount()>2){
+            cancelTouch();return true;
+        }
+        float x=e.getX(),y=e.getY(),span=0;
+        if(action==MotionEvent.ACTION_DOWN){
+            cancelTouch();
+            if(y>=screen.getHeight())return false;
+            long grant=inside(x,y)?session.inputGrant():0;
+            touch.begin(x,y,0,grant,TAP);
+            if(grant!=0)postDelayed(hold,ViewConfiguration.getLongPressTimeout());
+            return true;
+        }
+        if(touch.mode==IDLE)return true;
+        long grant=touch.grant;
+        if(grant!=0 && grant!=session.inputGrant()){cancelTouch();return true;}
+        if(action==MotionEvent.ACTION_POINTER_UP){
+            // Rebase on the remaining finger. Lifting after a pinch never clicks or scrolls.
+            int i=1-e.getActionIndex();
+            touch.begin(e.getX(i),e.getY(i),0,0,PAN);
+            return true;
+        }
+        if(e.getPointerCount()==2){
             span=(float)Math.hypot(x-e.getX(1),y-e.getY(1));
             x=(x+e.getX(1))/2;y=(y+e.getY(1))/2;
+            if(action==MotionEvent.ACTION_POINTER_DOWN){
+                cancelTouch();
+                touch.begin(x,y,span,inside(x,y)?grant:0,TWO);
+                return true;
+            }
         }
-        if(action==MotionEvent.ACTION_POINTER_UP){
-            int i=e.getActionIndex()==0?1:0;
-            x=e.getX(i);y=e.getY(i);span=0;
+        boolean up=action==MotionEvent.ACTION_UP;
+        DesktopGesture.Mode previous=touch.mode;
+        switch(touch.move(x,y,span,surface.getScaleX()>1)){
+            case TAP,HOLD -> {
+                if(up){
+                    if(grant==0)performClick();
+                    else{
+                        int down=touch.mode==HOLD?4:2;
+                        input.pointer(grant,down,u(touch.x),v(touch.y));
+                        input.pointer(grant,down+1,u(touch.x),v(touch.y));
+                    }
+                }
+            }
+            case DRAG -> {
+                if(previous!=DRAG)input.pointer(grant,2,u(touch.x),v(touch.y));
+                if(up)input.pointer(grant,3,u(x),v(y));
+                else if(e.getEventTime()-lastDrag>=16){
+                    input.pointer(grant,1,u(x),v(y));lastDrag=e.getEventTime();
+                }
+            }
+            case SCROLL -> {
+                if(previous!=SCROLL)input.pointer(grant,1,u(touch.x),v(touch.y));
+                input.wheel(grant,touch.wheel(y));
+            }
+            case PAN,PINCH -> transform(x,y,span);
+            default -> {}
         }
-        if(action==MotionEvent.ACTION_MOVE){
-            if(Math.hypot(x-downX,y-downY)>ViewConfiguration.get(getContext()).getScaledTouchSlop())tap=false;
-            float z0=surface.getScaleX();
-            float z=Math.max(1,Math.min(6,lastGap>0 && span>0?z0*span/lastGap:z0));
-            // Same focal-point transform as yosh-engine reader::pan_about.
-            float cx=getWidth()/2f,cy=getHeight()/2f;
-            float tx=x-cx-(lastX-cx-surface.getTranslationX())*z/z0;
-            float ty=y-cy-(lastY-cy-surface.getTranslationY())*z/z0;
-            float dx=Math.max(0,(surface.getWidth()*z-getWidth())/2);
-            float dy=Math.max(0,(surface.getHeight()*z-getHeight())/2);
-            surface.setScaleX(z);surface.setScaleY(z);
-            surface.setTranslationX(Math.max(-dx,Math.min(dx,tx)));
-            surface.setTranslationY(Math.max(-dy,Math.min(dy,ty)));
-            cursor.invalidate();
-        }
-        if(action==MotionEvent.ACTION_UP && tap)performClick();
-        lastX=x;lastY=y;lastGap=span;return true;
+        if(up){removeCallbacks(hold);touch.mode=IDLE;}
+        return true;
     }
 
     private final class Cursor extends View {
