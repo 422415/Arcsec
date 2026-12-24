@@ -140,6 +140,19 @@ internal sealed class DirectReceipts : IDisposable
 
     public async Task ListenAsync(Action<uint> received, CancellationToken stop)
     {
+        if (Video is null) await ReadAsync(received, stop);
+        else
+        {
+            try
+            {
+                await Session.RunDuplexAsync(Video.RunRepairsAsync, ct => ReadAsync(received, ct), stop);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+    }
+
+    private async Task ReadAsync(Action<uint> received, CancellationToken stop)
+    {
         try
         {
             while (!stop.IsCancellationRequested)
@@ -159,7 +172,7 @@ internal sealed class DirectReceipts : IDisposable
                     else if (Video is not null && bytes.Length == 40 &&
                         CryptographicOperations.FixedTimeEquals(bytes.AsSpan(8),
                             HMACSHA256.HashData(key, bytes.AsSpan(0, 8))))
-                        await Video.RepairAsync(BinaryPrimitives.ReadUInt32BigEndian(bytes),
+                        await Video.HandleRequestAsync(BinaryPrimitives.ReadUInt32BigEndian(bytes),
                             BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(4)), stop);
                     // A challenge cannot acknowledge a frame or change the route.
                     // During handoff also sign the last original UDP sequence.

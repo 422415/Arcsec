@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Threading.Channels;
 
 namespace Arcsec;
 
@@ -24,6 +25,7 @@ internal sealed class DirectVideo : IDisposable
     internal bool TakeSharedPause() => Interlocked.Exchange(ref sharedPause, 0) != 0;
     public volatile Action<uint>? RelayHint;
     public volatile Action<uint, bool>? RecoveryHint;
+    public volatile Action<uint>? RepeatedArrival;
     public volatile Action<uint>? ReturnHint;
     internal const uint RefreshRequest = uint.MaxValue - 2, BufferedPicture = uint.MaxValue - 3;
     internal const uint ReturnRequest = uint.MaxValue - 4;
@@ -33,13 +35,12 @@ internal sealed class DirectVideo : IDisposable
     private volatile uint last, lastIndependent;
     private volatile uint arrival, protectThrough, gapThrough;
     private uint firstCopy, lastCopy;
-    private int copyBudget, parityCredit, spareBytes;
+    private int parityCredit, spareBytes;
     // The UDP repair reader can write while the frame writer is pacing.
     // Charge each successful send once, including any tagged TLS backup.
     private int wireBytes;
     internal int LastPictureBytes => history[last % Window]?.WireBytes ?? 0;
     internal int TakeWireBytes() => Interlocked.Exchange(ref wireBytes, 0);
-    public bool CopyPending => copyBudget > 0;
     private volatile bool failed;
     // Frozen while on the relay. A later authenticated UDP picture must
     // belong to a new direct leg, even if TLS hasn't delivered its marker.
@@ -453,7 +454,11 @@ internal sealed class DirectVideo : IDisposable
         parityCredit = Math.Min(2 * Packet, parityCredit + budget / divisor);
         if (!independent && arrival != 0 && parts <= StripeSize)
         {
-            if (!medium && !(prioritize && small) && !Protect(id, parts, pending)) return 0;
+            // A missing small reference can block the queue before loss feedback.
+            // Spend only saturated credit here, leaving one packet for a backlog.
+            bool spare = hevc && small && fps >= 50 && targetMbps is >= 1 and <= 2 &&
+                pending >= 2 && parityCredit == 2 * Packet;
+            if (!medium && !spare && !(prioritize && small) && !Protect(id, parts, pending)) return 0;
             // Borrow at most one packet when the queue suddenly fills.
             // Pay it back before spending on less urgent pictures.
             bool borrow = (prioritize && small && pending >= 8) || (medium && parts >= 7 && pending >= 4);
@@ -473,7 +478,12 @@ internal sealed class DirectVideo : IDisposable
 
     internal void Arrived(uint id, bool loss, bool shared = false)
     {
-        if (id <= arrival || id > last || failed) return;
+        if (id == 0 || id < arrival || id > last || failed) return;
+        if (id == arrival)
+        {
+            RepeatedArrival?.Invoke(id);
+            return;
+        }
         if (shared) Interlocked.Exchange(ref sharedPause, 1);
         if (loss) protectThrough = (uint)Math.Min(uint.MaxValue, (long)last + 120);
         arrival = id;
@@ -530,6 +540,36 @@ internal sealed class DirectVideo : IDisposable
             wireBytes += frame.WireBytes;
         }
         return count;
+    }
+
+    // A paced replay can span multiple frame intervals. Keep ACKs and control
+    // hints on the socket reader. Only the repair task spends fragment retries.
+    private readonly Channel<(uint Id, uint Index, long Queued)> repairs =
+        Channel.CreateBounded<(uint, uint, long)>(new BoundedChannelOptions(Window)
+        {
+            SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest
+        });
+
+    internal ValueTask HandleRequestAsync(uint id, uint index, CancellationToken stop)
+    {
+        if (index is ReturnRequest or BufferedPicture or RefreshRequest or uint.MaxValue - 1)
+            return RepairAsync(id, index, stop);
+        if (id > arrival && id <= last && (index == HandoffRepair ? suspendedAfter != 0 : !failed))
+            repairs.Writer.TryWrite((id, index, Stopwatch.GetTimestamp()));
+        return ValueTask.CompletedTask;
+    }
+
+    internal async Task RunRepairsAsync(CancellationToken stop)
+    {
+        await foreach (var item in repairs.Reader.ReadAllAsync(stop))
+        {
+            stop.ThrowIfCancellationRequested();
+            // Drop old work after a burst. RepairAsync also checks that the
+            // original picture is still outstanding on the requested route.
+            if (Stopwatch.GetElapsedTime(item.Queued).TotalMilliseconds > 80) continue;
+            try { await RepairAsync(item.Id, item.Index, stop); }
+            catch (SocketException) { } // A failed copy must not stop incoming receipts.
+        }
     }
 
     public async ValueTask RepairAsync(uint id, uint index, CancellationToken stop)
@@ -590,10 +630,11 @@ internal sealed class DirectVideo : IDisposable
         if (index == uint.MaxValue)
         {
             int count = Math.Min(32, frame.Repairs.Length);
-            for (int i = 0; i < count && !failed && id > arrival; i++)
+            for (int i = 0; i < count; i++)
             {
                 if (frame.Repairs[i] != 0) continue;
                 if (i != 0 && i % 4 == 0) await Task.Delay(1, stop);
+                if (failed || id <= arrival || frame.Buffered || Volatile.Read(ref history[id % Window]) != frame) break;
                 frame.Repairs[i]++;
                 await SendRepairAsync(frame.Fragment(i), stop);
             }
@@ -612,44 +653,33 @@ internal sealed class DirectVideo : IDisposable
 
     // Race a contiguous prefix of the outstanding UDP window on TLS. The
     // original one-picture byte budget also bounds a multi-picture reply.
-    public ValueTask CopyToRelayAsync(SslStream tls, uint id, bool window, CancellationToken stop)
+    public async ValueTask CopyToRelayAsync(Stream tls, uint id, bool window, CancellationToken stop)
     {
-        if (CopyPending) throw new InvalidDataException("Overlapping relay repair requests.");
-        firstCopy = id;
-        lastCopy = id - 1;
-        copyBudget = 65536;
-        return ContinueCopyAsync(tls, stop, window);
-    }
-
-    // The frame writer owns both routes. If the next picture hasn't been
-    // encoded, send it on UDP first, then finish this same request on TLS.
-    public async ValueTask ContinueCopyAsync(SslStream tls, CancellationToken stop, bool window = true)
-    {
-        while (CopyPending)
+        // The UDP sender can wrap history during the write. Snapshot only
+        // complete records and never promise a tag for a future picture.
+        uint end = last, included = id - 1;
+        int budget = 65536, used = 0;
+        var batch = new byte[budget + RepairWindow * 8];
+        bool extend = window && BufferedAfter(id) > 0;
+        for (uint number = id; ; number++)
         {
-            uint number = lastCopy + 1;
-            var frame = history[number % Window];
-            // Stop at the first picture the viewer already holds. A tagged
-            // prefix must stay contiguous, including across a handoff.
-            var data = !failed && firstCopy > arrival && frame?.Number == number && !frame.Buffered && frame.Plain.Length <= copyBudget
-                ? frame.Plain : Array.Empty<byte>();
-            copyBudget -= data.Length;
-            // A negative length promises another tag. A zero terminates a
-            // reply when UDP won, the budget ran out, or relay replay starts.
-            // During silence send at most two pictures. Extend the prefix
-            // only if a later buffered picture confirms a gap.
-            bool more = window && data.Length != 0 && number - firstCopy < RepairWindow - 1 &&
-                copyBudget >= 13 && (number == firstCopy || BufferedAfter(firstCopy) > 0);
-            var reply = new byte[8 + data.Length];
-            BinaryPrimitives.WriteUInt32BigEndian(reply, number);
-            BinaryPrimitives.WriteInt32BigEndian(reply.AsSpan(4), more ? -data.Length : data.Length);
-            data.CopyTo(reply, 8);
-            await tls.WriteAsync(reply, stop);
-            Interlocked.Add(ref wireBytes, reply.Length);
-            if (data.Length != 0) lastCopy = number;
-            if (!more) copyBudget = 0;
-            if (number >= last) return;
+            var frame = Volatile.Read(ref history[number % Window]);
+            var data = !failed && id > arrival && number <= end && frame?.Number == number &&
+                !frame.Buffered && frame.Plain.Length <= budget ? frame.Plain : Array.Empty<byte>();
+            budget -= data.Length;
+            bool more = window && data.Length != 0 && number < end && number - id < RepairWindow - 1 &&
+                budget >= 13 && (number == id || extend);
+            BinaryPrimitives.WriteUInt32BigEndian(batch.AsSpan(used), number);
+            BinaryPrimitives.WriteInt32BigEndian(batch.AsSpan(used + 4), more ? -data.Length : data.Length);
+            data.CopyTo(batch, used + 8);
+            used += 8 + data.Length;
+            if (data.Length != 0) included = number;
+            if (!more) break;
         }
+        await tls.WriteAsync(batch.AsMemory(0, used), stop);
+        Interlocked.Add(ref wireBytes, used);
+        firstCopy = id;
+        lastCopy = included;
     }
 
     // A zero length and marker -2 tell the viewer to use its authenticated
@@ -711,7 +741,6 @@ internal sealed class DirectVideo : IDisposable
         suspendedAt = Stopwatch.GetTimestamp();
         suspendedAfter = last;
         uint firstMissing = next;
-        if (CopyPending) await ContinueCopyAsync(tls, stop);
         if (restart)
         {
             // The very next TLS record is the verified IDR. Advance only the

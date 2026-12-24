@@ -1,17 +1,17 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use Arcsec 0.54.0 with the Windows 0.66.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.55.0 viewer with the Windows 0.67.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.54.0 over versions 0.1.1 through 0.53.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.55.0 over versions 0.1.1 through 0.54.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
 1. Extract the complete Windows ZIP and run **Arcsec.exe**. In **Share this PC**, select the display and choose **Compatible · 1080p at 60 fps**. Click **Start pairing**. If prompted, allow the app on private networks only.
 2. Install the viewer APK and open **Arcsec** on the phone. Join the same network as the PC and tap **Pair** beside its name. If it is missing, use **Enter address or invitation** with the PC's IPv4 address and leave the code empty. The host listens on TCP 49321. Discovery uses UDP 49321.
 3. Compare all eight digits. If they match, choose **Match and share** on the PC and **Match and connect** on the phone. Cancel if they differ. You need a way to see both screens for this step.
-4. Leave Arcsec running on the unlocked PC. Tap **Connect** under **Saved PCs** to return. If you clicked **Stop sharing**, click **Start sharing** on the host first. If either address changes, forget the pairing on both devices and pair again.
+4. Leave Arcsec running on the unlocked PC. Tap **Connect** under **Saved PCs** to return. If you clicked **Stop sharing**, click **Start sharing** on the host first. A changed LAN address may require pairing again for local use. Saved Internet access uses the PC identity across address changes.
 
 Paired phones can [control the desktop](#while-watching) with touch, the on-screen keyboard or attached devices. Clear **Allow keyboard and mouse automatically** on the PC for view-only access. **Revoke control** stops input now and disables automatic control for future sessions. Clear **Automatically allow viewing** to require host approval each time. The host saves both choices. You can also turn off **Use touch, keyboard and mouse when allowed by the PC** on the phone.
 
@@ -19,17 +19,17 @@ The host remembers one viewer. To keep an existing pairing, open **Use an invita
 
 ## Away from home
 
-For a **one-time view**, choose **Invite over Internet** on Windows and confirm the selected display. Send the invitation privately. Anyone with it can view once without another approval. On Android, tap **Internet invitation** and paste the entire line within 15 minutes. The session is view-only, saves no pairing and ends on disconnect or when the host closes, locks or reaches its one-hour limit. Reconnecting requires a fresh invitation.
+For a **saved PC**, install both updates and enable Internet once on Windows. Choose **Stop sharing** if needed to see **Enable Internet**.
 
-For a **saved PC**, use its temporary address.
+1. Connect to the saved PC over the LAN once to save the Internet setup automatically. If away, use **Copy Internet setup code** on the PC. On the phone, tap **Internet** under that saved PC, paste the private `ARC2.` code and tap **Connect**.
+2. For future sessions tap **Internet** and **Connect**. There is no address to renew or session timer. Keep Windows unlocked with Arcsec running and sharing. Use **Use a new setup code** if the host has disabled and re-enabled Internet.
+3. **Stop sharing** ends access until sharing resumes. **Disable Internet** on the PC revokes the code. Forgetting the viewer on Windows also revokes it.
 
-1. On the PC, choose **Stop sharing** if it is waiting on the LAN. Choose **Try Internet for 1 hour** and confirm. Keep Windows unlocked. The PC displays a temporary address.
-2. On your phone, choose **Internet** under the saved PC. Enter the full temporary address including the port. **Connect** on the saved PC row remains the local option. No VPN or router changes are needed.
-3. Reuse the address until the hour ends or the host stops sharing, locks or closes. Each new test gets a new address. **Stop sharing** closes the relay. Choose **Start sharing** to return to LAN access.
+For a **one-time view**, choose **Invite over Internet** on Windows and confirm the selected display. Send the invitation privately. Anyone with it can use **Internet invitation** on Android within 15 minutes for one view-only session. This does not save a PC.
 
 On compatible phones, **Prefer 120 Hz display** requests a higher refresh rate during Internet viewing. This can use more battery. Clear it to leave the choice to Android. The stream still targets 60 fps. Check **Stats** for the current display rate. **Copy logs** counts render callbacks by the display rate reported during playback, so changes are visible even when the final rate looks normal.
 
-The preview uses [Pinggy](https://pinggy.io/) to forward the paired connection. The relay can see network addresses, timing and traffic volume. The phone and PC verify each other's saved certificates and use TLS 1.3. Keep the address private. Video can use several GB per hour on mobile data. Some mobile and workplace networks restrict the required TCP port. The phone does not save the temporary address.
+iroh handles discovery and transport. The PC publishes its relay location. Relays can see network addresses, timing and traffic volume. The phone and PC verify each other’s saved certificates over TLS 1.3. Keep setup codes private. Streaming can use several gigabytes of mobile data per hour.
 
 For a weak mobile signal, leave **Adjust quality automatically** on at the PC. Under sustained congestion the PC reduces bitrate first. The PC keeps 1080p when recent full-size motion and recovery packets fit within 2 Mb/s on direct UDP. Otherwise it tries a lower bitrate at full size before switching to 720p if congestion continues. The bitrate can fall to 1 Mb/s before the PC reduces frame rate. Direct HEVC at 50 fps or higher tries a bitrate below 1.5 Mb/s before a resize. It can restore the original size after four stable windows at 2 Mb/s once the frame rate recovers. Compatible Android HEVC decoders stay open through size changes. Text may look softer during the switch to 720p. For 1080p60 choose the 60 fps GPU profile. The host sends fewer pictures while the desktop is still.
 
@@ -99,4 +99,4 @@ The Handoffs section includes the first switch from relay to UDP. Its initial UD
 
 ## Build on Windows
 
-Set JAVA_HOME to a JDK 17 or 21 installation and ANDROID_HOME to an Android SDK containing platform 36 and Build Tools 35.0.0. Run `.\build.ps1` in this directory. The locally signed preview is written to `bin\Arcsec-Viewer.apk`. To update a preview built in another checkout, run `.\build.ps1 -PreviewKey C:\path\to\preview.p12` with the original preview key. Keep the signing key out of source control. The phone generates its own device identity in Android Keystore.
+Run `.\Transport\build.ps1` from the repository root first to build the arm64 iroh library (see [build requirements](../README.md#build-and-test)). Set JAVA_HOME to a JDK 17 or 21 installation and ANDROID_HOME to an Android SDK containing platform 36 and Build Tools 35.0.0. Run `.\build.ps1` in this directory. The locally signed preview is written to `bin\Arcsec-Viewer.apk`. To update a preview built in another checkout, run `.\build.ps1 -PreviewKey C:\path\to\preview.p12` with the original preview key. Keep the signing key out of source control. The phone generates its own device identity in Android Keystore.

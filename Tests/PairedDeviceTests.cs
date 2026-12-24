@@ -45,7 +45,7 @@ internal static class PairedDeviceTests
                     if (auto) grant.Allow();
                     return Task.FromResult(true);
                 }, () => new VideoFrame(FrameCodec.Jpeg, pixels), timeout.Token, grant: grant,
-                    device: new DeviceAccess(host, rememberedViewer));
+                    device: new DeviceAccess(host, rememberedViewer), internetTicket: RandomNumberGenerator.GetBytes(48));
                 if (attempt == 0)
                 {
                     await RejectAsync(null);
@@ -62,6 +62,31 @@ internal static class PairedDeviceTests
         }
         finally { listener.Stop(); }
         Console.WriteLine("PASS one-time device enrollment, mutual pinning, and repeat code-free sessions");
+
+        using (var lan = Start())
+        using (var phone = new TcpClient())
+        {
+            var ticket = RandomNumberGenerator.GetBytes(48);
+            await phone.ConnectAsync((IPEndPoint)lan.LocalEndpoint, timeout.Token);
+            using var accepted = await lan.AcceptTcpClientAsync(timeout.Token);
+            var serve = Session.ShareAsync(lan, local, null, (_, _) => Task.FromResult(true),
+                () => new VideoFrame(FrameCodec.Jpeg, pixels), timeout.Token,
+                device: new DeviceAccess(host, rememberedViewer), acceptedClient: accepted, internetTicket: ticket);
+            using (var tls = new SslStream(phone.GetStream(), false, (_, cert, _, _) =>
+                cert?.GetCertHash(HashAlgorithmName.SHA256).SequenceEqual(hostPin) == true))
+            {
+                await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions {
+                    TargetHost = local.ToString(), AllowTlsResume = false, ApplicationProtocols = [new("arcsec-saved/1")],
+                    ClientCertificates = new() { viewer }, LocalCertificateSelectionCallback = (_, _, _, _, _) => viewer
+                }, timeout.Token);
+                await tls.WriteAsync("LNS4"u8.ToArray(), timeout.Token);
+                var setup = new byte[49];
+                await tls.ReadExactlyAsync(setup, timeout.Token);
+                Ensure(setup[0] == 1 && setup.AsSpan(1).SequenceEqual(ticket), "Incorrect saved route response.");
+            }
+            await ObserveEnd(serve);
+        }
+        Console.WriteLine("PASS approved LAN viewer receives the saved route, legacy clients retain original framing");
 
         using (var relay = new TcpListener(IPAddress.Loopback, 0))
         {

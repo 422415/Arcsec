@@ -128,7 +128,7 @@ internal sealed partial class ShareWindow
         var virtualHint = LabelOf("Other screens return 10 seconds after disconnect.", Muted);
         virtualScreen.VisibleChanged += (_, _) => virtualHint.Visible = virtualScreen.Visible;
         virtualHint.Visible = false;
-        FillCard(hostSession, nearbyWait, invitationPanel, internetAddress, viewingApproval, hostCompare,
+        FillCard(hostSession, nearbyWait, invitationPanel, copyInternet, viewingApproval, hostCompare,
             autoAccess, autoControl, virtualScreen, virtualHint, controlPanel,
             hostVideoStatus, deliveryStatus, Row(stop, stopAndForget));
         stop.ForeColor = Color.FromArgb(169, 49, 60);

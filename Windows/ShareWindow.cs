@@ -40,9 +40,10 @@ internal sealed partial class ShareWindow : Form
     private readonly VideoDevice viewerDevice = new();
     private readonly Button pairViewer = ButtonOf("Pair by code");
     private readonly Button waitForViewer = ButtonOf("Start sharing", primary: true);
-    private readonly Button startInternet = ButtonOf("Try Internet for 1 hour");
+    private readonly Button startInternet = ButtonOf("Enable Internet");
     private readonly Button inviteInternet = ButtonOf("Invite over Internet");
-    private readonly TextBox internetAddress = new() { ReadOnly = true, Width = 300, Visible = false };
+    private readonly Button copyInternet = ButtonOf("Copy Internet setup code");
+    private string? internetCode;
     private readonly Button forgetViewer = ButtonOf("Forget PC");
     private readonly Button pairHost = ButtonOf("Pair by code");
     private readonly Button connectPaired = ButtonOf("Connect", primary: true);
@@ -138,15 +139,31 @@ internal sealed partial class ShareWindow : Form
         pairViewer.Click += async (_, _) => await HostAsync(remember: true);
         waitForViewer.Click += async (_, _) => await HostAsync(wait: true);
         startInternet.Click += async (_, _) => {
-            if (MessageBox.Show(this,
-                "Open a temporary Internet address through Pinggy for up to one hour?\n\n" +
-                "Only the saved device can sign in. Your automatic viewing and control settings apply. " +
-                "Pinggy can see network addresses and traffic volume. The devices encrypt the desktop and input end to end.\n\n" +
-                "For direct UDP video, both devices check their addresses with Cloudflare STUN and share connection addresses with each other. Blocked UDP falls back to the relay.\n\n" +
-                "Stop sharing to close the address. LAN connections pause during this test.",
-                "Internet preview", MessageBoxButtons.OKCancel, MessageBoxIcon.Information,
-                MessageBoxDefaultButton.Button2) == DialogResult.OK)
-                await HostAsync(wait: true, internet: true);
+            bool enabled = PairedDevices.InternetEnabled;
+            string prompt = enabled
+                ? "Disable Internet for the saved viewer? Its current setup code will stop working."
+                : "Allow your saved viewer to connect over the Internet whenever sharing is on?\n\n" +
+                  "Arcsec remembers this setting. Viewing and keyboard permissions still apply. " +
+                  "Stop sharing or lock Windows to end access. Disable Internet to revoke the setup code.\n\n" +
+                  "iroh publishes the PC’s relay location. Relays can see addresses and traffic volume. " +
+                  "Direct video uses Cloudflare STUN. Desktop and input stay encrypted.";
+            if (MessageBox.Show(this, prompt, enabled ? "Disable Internet" : "Enable Internet",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            try
+            {
+                if (enabled) PairedDevices.DisableInternet();
+                else PairedDevices.EnableInternet();
+                RefreshPairedDevices();
+                if (!enabled) await HostAsync(wait: true);
+                else hostStatus.Text = "Internet disabled. Start sharing to use the LAN.";
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException)
+            { hostStatus.Text = e.Message; }
+        };
+        copyInternet.Click += (_, _) => {
+            if (internetCode is null) return;
+            try { Clipboard.SetText(internetCode); copyInternet.Text = "Copied Internet setup code"; }
+            catch (System.Runtime.InteropServices.ExternalException) { copyInternet.Text = "Clipboard busy. Try again"; }
         };
         inviteInternet.Click += async (_, _) => {
             if (captureDisplay.SelectedItem is not MonitorChoice) return;
@@ -154,9 +171,9 @@ internal sealed partial class ShareWindow : Form
                 $"Allow one Android viewer to see {SharedScreen} over the Internet?\n\n" +
                 "Anyone with the invitation can start viewing within 15 minutes without further approval. " +
                 "Send it privately. No device is saved and keyboard and mouse access stays off.\n\n" +
-                "Pinggy can see network addresses and traffic volume. Direct video uses Cloudflare STUN " +
+                "iroh relays can see addresses and traffic volume. Direct video uses Cloudflare STUN " +
                 "and shares connection addresses with the viewer. The session ends on disconnect, " +
-                "when you stop sharing, or one hour after opening the address.",
+                "when you stop sharing or when Windows locks.",
                 "One-time Internet invitation", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) == DialogResult.OK)
                 await HostAsync(internet: true);
@@ -237,7 +254,12 @@ internal sealed partial class ShareWindow : Form
         var saved = ReadPairedDevice(PairedDevices.Viewer);
         if (saved is null) return;
         var local = LanInterface.Available().Where(n => n.Contains(saved.Address)).MaxBy(n => n.PrefixLength);
-        if (local is null) { hostStatus.Text = "Join the saved device’s network, then click Start sharing."; return; }
+        if (local is null)
+        {
+            if (PairedDevices.InternetEnabled) await HostAsync(wait: true);
+            else hostStatus.Text = "Join the saved device’s network, then click Start sharing.";
+            return;
+        }
         adapter.SelectedItem = local.Address;
         if (local.Address.Equals(adapter.SelectedItem)) await HostAsync(wait: true);
     }
@@ -251,7 +273,7 @@ internal sealed partial class ShareWindow : Form
         controlStatus.Text = "Control revoked. Screen sharing continues.";
     }
 
-    private const string ApplicationTitle = "Arcsec 0.66.0 preview";
+    private const string ApplicationTitle = "Arcsec 0.67.0 preview";
 
     private void RefreshCaptureDisplays()
     {
@@ -296,9 +318,10 @@ internal sealed partial class ShareWindow : Form
             hostStatus.Text = "Select an available display to share.";
             return;
         }
-        bool internetInvite = internet && !wait;
-        var local = internet ? IPAddress.Loopback : adapter.SelectedItem as IPAddress;
-        if (local is null)
+        bool internetInvite = internet;
+        bool savedInternet = wait && PairedDevices.InternetEnabled;
+        var local = adapter.SelectedItem as IPAddress;
+        if (local is null && !internetInvite && !savedInternet)
         {
             hostStatus.Text = "No private IPv4 address is available. Join your LAN and refresh.";
             adapter.Focus();
@@ -339,11 +362,14 @@ internal sealed partial class ShareWindow : Form
         SetHostControls(true);
         var profile = (VideoProfile)video.SelectedItem!;
         bool adaptive = autoVideo.Checked;
-        var listener = internet ? new TcpListener(IPAddress.Loopback, 0) : new TcpListener(local, Session.Port);
+        var lan = internetInvite || local is null ? null : new TcpListener(local, Session.Port);
         void Listen()
         {
-            listener.Server.ExclusiveAddressUse = true;
-            listener.Start(backlog: 2);
+            if (lan is not null)
+            {
+                lan.Server.ExclusiveAddressUse = true;
+                lan.Start(backlog: 2);
+            }
             stopAndForget.Visible = wait;
             autoAccess.Visible = autoControl.Visible = wait || remember;
             virtualScreen.Visible = wait && profile.UseGpu && NativeVideo.CanCreateTemporaryDisplay();
@@ -364,15 +390,17 @@ internal sealed partial class ShareWindow : Form
                     return ConfirmNumbersAsync(peer, digits, host: true, token);
                 });
             Listen();
-            await using var relay = internet ? new InternetRelay() : null;
-            using var ended = relay?.Ended.Register(activity.Cancel);
+            await using var relay = savedInternet || internetInvite ? new InternetRelay() : null;
             if (relay is not null)
             {
-                hostStatus.Text = "Opening the temporary Internet address…";
-                var endpoint = await Task.Run(() => relay.StartAsync(listener, activity.Token), activity.Token);
+                hostStatus.Text = "Starting Internet access through iroh…";
+                await relay.StartAsync(internetInvite ? RandomNumberGenerator.GetBytes(48) : PairedDevices.InternetSecret(paired!));
                 activity.Token.ThrowIfCancellationRequested();
-                internetAddress.Text = endpoint.ToString();
-                internetAddress.Visible = !internetInvite;
+                if (savedInternet)
+                {
+                    internetCode = relay.Code;
+                    copyInternet.Visible = true;
+                }
             }
 
             if (network is not null)
@@ -384,7 +412,7 @@ internal sealed partial class ShareWindow : Form
             }
             else if (invitation is not null)
             {
-                invitationCode.Text = internetInvite ? $"{internetAddress.Text}#{invitation.Code}" : invitation.Code;
+                invitationCode.Text = internetInvite ? $"{relay!.Code}#{invitation.Code}" : invitation.Code;
                 invitationPanel.Visible = copy.Enabled = true;
                 hostStatus.Text = internetInvite
                     ? "Copy and send this private invitation. On Android, choose Internet invitation.\nOne view only · Expires in 15 minutes"
@@ -397,11 +425,11 @@ internal sealed partial class ShareWindow : Form
                 if (wait || remember) trustedConnection = connection;
                 if (wait)
                 {
-                    hostStatus.Text = internet
-                        ? "Internet preview · On your saved phone, choose Internet.\nEnter this temporary address. Stop sharing to close it."
+                    hostStatus.Text = savedInternet
+                        ? "Internet enabled · Choose Internet on your saved phone. Connect once on the LAN or copy the setup code below."
                         : restoreDelay.Enabled
                         ? $"Waiting for {remote} · Restoring displays in 10 s unless the viewer reconnects"
-                        : $"Ready for {remote}. Choose Connect on the saved device.\nStop sharing to change settings or try Internet.";
+                        : $"Ready for {remote}. Choose Connect on the saved device.\nStop sharing to change settings or enable Internet.";
                 }
 
                 var input = new WindowsInput(selectedDisplay.Name);
@@ -409,11 +437,20 @@ internal sealed partial class ShareWindow : Form
                 hostInput = internetInvite ? null : grant;
                 try
                 {
-                    await RunHostConnectionAsync(listener, remote, invitation, device, profile, adaptive, selectedDisplay.Name,
-                        input, grant, captureDevice, wait, remember, activity, connection.Token, comparison, internet);
+                    var listener = lan ?? relay!.Listener;
+                    TcpClient? accepted = null;
+                    if (savedInternet)
+                        (listener, accepted) = await relay!.AcceptAsync(lan, connection.Token);
+                    using (accepted)
+                    {
+                        bool viaInternet = listener == relay?.Listener;
+                        await RunHostConnectionAsync(listener, remote, invitation, device, profile, adaptive, selectedDisplay.Name,
+                            input, grant, captureDevice, wait, remember, activity, connection.Token, comparison, viaInternet,
+                            accepted, viaInternet ? null : relay?.Ticket);
+                    }
                 }
                 catch (Exception error) when ((wait || enrolled is not null) && !activity.IsCancellationRequested
-                    && (error is OperationCanceledException or IOException || (internet && error is TimeoutException)))
+                    && (error is OperationCanceledException or IOException || (savedInternet && error is TimeoutException)))
                 {
                     // Closing a viewer, expiring its approval, or switching off automatic access
                     // ends this connection. The listener stays open for the next paired request.
@@ -472,12 +509,7 @@ internal sealed partial class ShareWindow : Form
         catch (OperationCanceledException)
         {
             if (!closing)
-                hostStatus.Text = internet ? "Internet preview ended. The temporary address is closed."
-                    : activity.IsCancellationRequested ? "Sharing stopped." : "Invitation or connection timed out.";
-        }
-        catch (Exception e) when (internet && e is Renci.SshNet.Common.SshException or SocketException)
-        {
-            if (!closing) hostStatus.Text = "Could not reach or verify the Internet relay. Try again later.";
+                hostStatus.Text = activity.IsCancellationRequested ? "Sharing stopped." : "Invitation or connection timed out.";
         }
         catch (IOException error)
         {
@@ -496,7 +528,7 @@ internal sealed partial class ShareWindow : Form
         finally
         {
             StopDiscovery();
-            listener.Stop();
+            lan?.Stop();
             int error = RestoreDisplays();
             if (error != 0 && !closing)
                 hostStatus.Text = $"Could not restore the previous display layout (Windows error {error}).";
@@ -514,7 +546,8 @@ internal sealed partial class ShareWindow : Form
     private async Task RunHostConnectionAsync(TcpListener listener, IPAddress? remote, Invitation? invitation,
         DeviceAccess? device, VideoProfile profile, bool adaptive, string? displayName, WindowsInput input,
         InputGrant grant, VideoDevice captureDevice, bool wait, bool remember,
-        CancellationTokenSource activity, CancellationToken token, NearbyPairing? nearby, bool internet)
+        CancellationTokenSource activity, CancellationToken token, NearbyPairing? nearby, bool internet,
+        TcpClient? accepted, byte[]? internetTicket)
     {
         IProgress<string> status = new Progress<string>(message => {
             if (!closing && ReferenceEquals(operation, activity) && !viewingApproval.Visible && !controlPanel.Visible)
@@ -558,7 +591,7 @@ internal sealed partial class ShareWindow : Form
                 allowLargeHevc444: capture.AllowLargeHevc444, nearby: nearby, setHevc420: capture.SetHevc420,
                 confirmUnchanged: capture.ConfirmUnchanged, stillText: capture.StillText, internet: internet,
                 requestKeyFrame: capture.RequestKeyFrame, stageLatest: internet ? capture.StageLatest : null,
-                readCaret: input.ReadCaret);
+                readCaret: input.ReadCaret, acceptedClient: accepted, internetTicket: internetTicket);
         });
     }
 
@@ -942,8 +975,9 @@ internal sealed partial class ShareWindow : Form
         stopAndForget.Visible = false;
         hostSetup.Visible = !busy;
         hostSession.Visible = busy;
-        internetAddress.Visible = false;
-        internetAddress.Clear();
+        copyInternet.Visible = false;
+        copyInternet.Text = "Copy Internet setup code";
+        internetCode = null;
         hostCompare.Visible = nearbyWait.Visible = false;
         shareNav.Enabled = connectNav.Enabled = !busy;
         autoAccess.Visible = autoControl.Visible = false;
@@ -1085,6 +1119,7 @@ internal sealed partial class ShareWindow : Form
         hasHost = RefreshPairedDevice(PairedDevices.Host, pairedHostStatus, pairHost, connectPaired, forgetHost);
         startNearby.Visible = !hasViewer;
         startInternet.Visible = hasViewer;
+        startInternet.Text = PairedDevices.InternetEnabled ? "Disable Internet" : "Enable Internet";
         nearbyPanel.Visible = !hasHost;
         hostHint.Text = hasViewer ? "Click Start sharing to accept requests from your saved device." :
             "Check the same number on both PCs before sharing.";

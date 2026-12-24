@@ -68,6 +68,7 @@ final class LanSession implements Closeable {
     private volatile long remoteGrant;
     private volatile long displayedGrant, displayedAt, lastInput;
     private boolean paired;
+    String internetCode;
     private static final byte[] NEARBY = ascii("LNS5");
     private static final String APPROVAL="Waiting for the PC to approve viewing";
     private final Socket socket = new Socket();
@@ -141,14 +142,14 @@ final class LanSession implements Closeable {
                     && (ip.getAddress()[0]&255)>0 && (ip.getAddress()[0]&255)<224)
                 return new InetSocketAddress(ip,port);
         }
-        throw new IOException("Enter the temporary Internet address and port shown by Arcsec.");
+        throw new IOException("Invalid public video address.");
     }
 
     static String[] splitInternetInvitation(String text) throws IOException {
         String[] parts=text.trim().split("#",-1);
         if(parts.length!=2 || !parts[1].matches("[A-Za-z0-9_-]{64}"))
-            throw new IOException("Paste the full Internet invitation from the PC, including its address and code.");
-        relayAddress(parts[0]);
+            throw new IOException("Paste the full Internet invitation from the PC, including both parts.");
+        InternetPeer.decode(parts[0]);
         return parts;
     }
 
@@ -177,12 +178,12 @@ final class LanSession implements Closeable {
     byte[] connectInternet(String address,byte[] saved,X509KeyManager identity) throws Exception {
         if(saved==null || saved.length!=32 || identity==null)
             throw new IOException("Use an Internet invitation for a PC you haven't saved.");
-        return open(null,relayAddress(address),null,saved,identity,null,true);
+        return open(null,InternetPeer.connect(address),null,saved,identity,null,true);
     }
 
     byte[] connectInternetInvitation(String address,String invitation) throws Exception {
         if(invitation==null)throw new IOException("An Internet invitation is required.");
-        return open(null,relayAddress(address),invitation,null,null,null,true);
+        return open(null,InternetPeer.connect(address),invitation,null,null,null,true);
     }
 
     private byte[] open(Inet4Address local,InetSocketAddress target,String invitation,
@@ -198,11 +199,18 @@ final class LanSession implements Closeable {
         context.init(once?null:new KeyManager[]{identity},new TrustManager[]{new PinnedHost(expected,once)},null);
         if(!internet)socket.bind(new InetSocketAddress(local,0));
         socket.setTcpNoDelay(true);
-        log.event(internet?"Connecting through the Internet relay":"Connecting to PC");
+        log.event(internet?"Opening the encrypted Internet stream":"Connecting to PC");
         socket.connect(target,internet?10000:5000);
         log.event(tlsStep);
         SSLSocket tls=(SSLSocket)context.getSocketFactory().createSocket(socket,target.getHostString(),target.getPort(),true);
         tls.setEnabledProtocols(internet?new String[]{"TLSv1.3"}:new String[]{"TLSv1.3","TLSv1.2"});
+        // Only a mutually authenticated LAN connection can provision a route.
+        // Hosts without this extension still send the original approval byte.
+        if(!internet && saved!=null){
+            SSLParameters parameters=tls.getSSLParameters();
+            parameters.setApplicationProtocols(new String[]{"arcsec-saved/1"});
+            tls.setSSLParameters(parameters);
+        }
         tls.setSoTimeout(internet?10000:5500);
         tls.startHandshake();
         log.event("Connected using "+tls.getSession().getProtocol());
@@ -239,6 +247,11 @@ final class LanSession implements Closeable {
         step(APPROVAL);
         tls.setSoTimeout(35000);
         if(in.readUnsignedByte()!=1) throw new IOException("The PC declined the request.");
+        if(!internet && saved!=null && "arcsec-saved/1".equals(tls.getApplicationProtocol())){
+            byte[] ticket=new byte[48];
+            in.readFully(ticket);
+            internetCode="ARC2."+Base64.getUrlEncoder().encodeToString(ticket);
+        }
         if(internet && tryDirectVideo){
             step("Checking direct video route");
             tls.setSoTimeout(6500);
@@ -322,7 +335,7 @@ final class LanSession implements Closeable {
             var result=attempt.finish(route,route!=0 && checking.join());
             if(result!=null){
                 if(samplePaths)result.probes=log;
-                result.startHandoff(number+1);
+                result.startHandoff(number+1,false);
                 onRelay=true;
                 media=result;
                 if(socket.isClosed())result.close();
@@ -727,11 +740,14 @@ final class LanSession implements Closeable {
             if(path!=null && !onRelay){
                 watchRelay();
                 try{record=path.read(number+1,this);}catch(IOException interrupted){if(socket.isClosed())throw interrupted;}
-                if(record!=null)picture.udp=!path.timing.fromRelay;
+                if(record!=null){
+                    picture.udp=!path.timing.fromRelay;
+                    if(path.hevc && picture.udp)path.directPicture();
+                }
                 else{
                     onRelay=true;
                     replayNext=number+1;
-                    path.startHandoff(replayNext);
+                    path.startHandoff(replayNext,path.hevc);
                     int cache=path.cachedAfter(replayNext);
                     synchronized(this){
                         if(cache!=0)send(RELAY_CACHE,cache);
@@ -794,6 +810,7 @@ final class LanSession implements Closeable {
         }
         if(picture.udp && !onRelay){
             path.hevc=picture.hevc;
+            path.quickHandoff=timing && DirectVideo.lightBacklog(picture.timing);
             if(timing)path.feedback(picture.fps,picture.timing[11]&255);
             path.arrived(number,extended && log.sharedPause(picture.arrived,path.timing));
         }
@@ -802,6 +819,7 @@ final class LanSession implements Closeable {
             // also lets an in-order original free space via the UDP uplink.
             if(onRelay && path!=null){
                 if(replayNext==0)path.relayArrived(number);
+                else if(!picture.udp && picture.hevc)path.replayDelivered(picture.arrived);
                 else if(orderedUdp)path.handoffArrived(number);
             }
             send(ARRIVED,number);

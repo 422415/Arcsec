@@ -78,10 +78,11 @@ final class FramePacer {
             cushionUntil=Math.min(cushionUntil,end);
         }else if(!at120 && steady==10)shortReserveUntil=Math.min(shortReserveUntil,arrived+4*period);
         if(matched){
-            // At 60 Hz keep one refresh of room for a burst. Charge decode
-            // time against the deadline and return 2 ms per steady frame.
+            // Keep a full refresh for a burst or a pending Surface target.
+            // Once drained, reserve only a third of a refresh for jitter at 60 Hz.
             budget=0;
             long room=Math.max(0,Math.min(slot,26_000_000L-age));
+            if(queued==0 && gap>=slot/2 && lastTarget<=now)room=Math.min(room,slot/3);
             long spacing=steady>=3?period-2_000_000L:period;
             if(queued>0){
                 if(queued>=3 && now<lastTarget)return MATCHED;

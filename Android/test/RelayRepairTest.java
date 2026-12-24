@@ -456,7 +456,7 @@ public final class RelayRepairTest {
             var p=new LanSession.Picture();
             if(first){
                 set(session,"draining",previous);
-                path.startHandoff(4803);
+                path.startHandoff(4803,false);
                 // The first challenge is lost. A late original beats TLS but
                 // cannot send a fast receipt until Windows proves the switch.
                 sendParts(host,udp,4803,new byte[]{0,0,1,2,1},-1,0,1,0x01000000);
@@ -754,13 +754,15 @@ public final class RelayRepairTest {
 
     public static void main(String[] args) throws Exception {
         String code="aB0_9-12".repeat(8);
-        String[] invite=LanSession.splitInternetInvitation(" 1.2.3.4:4567#"+code+"\n");
-        if(!invite[0].equals("1.2.3.4:4567") || !invite[1].equals(code))throw new AssertionError("Invitation split");
-        for(String invalid:new String[]{"1.2.3.4:4567","1.2.3.4:4567#"+code+"!", "127.0.0.1:4567#"+code}){
+        String route="ARC2."+code;
+        String[] invite=LanSession.splitInternetInvitation(" "+route+"#"+code+"\n");
+        if(!invite[0].equals(route) || !invite[1].equals(code) || InternetPeer.decode(route).length!=48)
+            throw new AssertionError("Invitation split");
+        for(String invalid:new String[]{route,route+"#"+code+"!", "127.0.0.1:4567#"+code, "ARC1."+code+"#"+code}){
             try {LanSession.splitInternetInvitation(invalid);throw new AssertionError("Accepted invalid Internet invitation");}
             catch(IOException expected){}
         }
-        System.out.println("PASS Internet invitations require a public relay address and complete code");
+        System.out.println("PASS Internet invitations require a desktop route and complete code");
         relayFirst();
         pairedPaths();
         long live=silentUdp(true,true), quiet=silentUdp(false,false), shared=silentUdp(false,true);

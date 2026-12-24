@@ -27,6 +27,9 @@ try {
     Invoke-ViewerTool "$java\jar.exe" cf bin\viewer.jar -C bin\classes org/arcsec/viewer
     Invoke-ViewerTool "$bt\d8.bat" --release --lib $api --min-api 31 --output bin\dex bin\viewer.jar
     Invoke-ViewerTool "$java\jar.exe" uf bin\base.apk -C bin\dex classes.dex
+    New-Item -ItemType Directory -Path bin\native\lib\arm64-v8a -Force | Out-Null
+    Copy-Item -LiteralPath ..\Transport\bin\libarcsec_net.so -Destination bin\native\lib\arm64-v8a
+    Invoke-ViewerTool "$java\jar.exe" uf bin\base.apk -C bin\native lib/arm64-v8a/libarcsec_net.so
     Invoke-ViewerTool "$bt\zipalign.exe" -f 4 bin\base.apk bin\aligned.apk
     if(!(Test-Path -LiteralPath $key)){
         Invoke-ViewerTool "$java\keytool.exe" -genkeypair -alias preview -keyalg RSA -keysize 2048 -dname 'CN=Arcsec Local Preview' -keystore $key -validity 3650 -storepass android

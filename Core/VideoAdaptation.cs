@@ -42,6 +42,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
     private bool inOutage, clusteredOutage, cautiousIncrease, recoveringHighRate;
     private FrameCodec? previousCodec;
     public bool CanAdjustBitrate { get; private set; } = true;
+    public bool DeferHevcProbesDuringBackoff { get; init; }
 
     public bool ReducedResolution { get; private set; }
     public int FramesPerSecond { get; private set; } = profile.FramesPerSecond;
@@ -376,8 +377,12 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 // drained video at full cadence before probing a higher rate.
                 bool settlingCluster = clusteredOutage && directHevc && !ReducedResolution &&
                     FramesPerSecond == fpsLimit && BitrateMbps >= outageFloor;
+                // A 2.75 Mbps target can earn a 3.25 Mbps retry in 48 pictures,
+                // while the 60-picture guard still prevents a second fast cut.
+                bool settlingCut = DeferHevcProbesDuringBackoff && directHevc && !ReducedResolution &&
+                    backoffPictures > 0 && BitrateMbps is >= EmergencyBitrateMbps and < InternetBitrateMbps;
                 if (delivery.Codec == FrameCodec.Hevc420 && FramesPerSecond == fpsLimit &&
-                    (queueGrew || (directHevc && recentOutage > 0 && BitrateMbps >= outageFloor) ||
+                    (queueGrew || settlingCut || (directHevc && recentOutage > 0 && BitrateMbps >= outageFloor) ||
                      (settlingCluster && !drained)))
                     stableWindows = 0;
                 else if (clear >= (restoring ? 8 : 9) && blocked <= 1 && canProbe) stableWindows++;
