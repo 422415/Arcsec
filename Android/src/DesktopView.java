@@ -348,6 +348,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         cursor.invalidate();
     }
     private void click(long grant,float x,float y,boolean right){
+        keyboard.finishComposition();
         float px=u(x),py=v(y);
         if(!right){lastTapU=px;lastTapV=py;}
         int down=right?4:2;

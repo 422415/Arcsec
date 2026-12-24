@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import static org.arcsec.viewer.DesktopGesture.Mode.*;
@@ -59,6 +60,11 @@ public final class DesktopControlsTest {
     private static void input() throws Exception {
         check(character('a')=='A' && character('A')==(SHIFT|'A'));
         check(character('?')==(SHIFT|0xbf) && character('@')==(SHIFT|'2'));
+        check(Arrays.equals(compositionKeys("","h"),new int[]{'H'}));
+        check(Arrays.equals(compositionKeys("h","he"),new int[]{'E'}));
+        check(Arrays.equals(compositionKeys("he","hi"),new int[]{8,'I'}));
+        check(Arrays.equals(compositionKeys("hi","h"),new int[]{8}));
+        check(compositionKeys("h","h").length==0);
         try(var session=new LanSession()){
             var bytes=new ByteArrayOutputStream();
             field(session,"out").set(session,bytes);

@@ -1,6 +1,8 @@
 package org.arcsec.viewer;
 
 import android.content.Context;
+import android.graphics.Typeface;
+import android.graphics.drawable.InsetDrawable;
 import android.text.InputType;
 import android.view.*;
 import android.view.inputmethod.*;
@@ -25,16 +27,24 @@ final class RemoteKeyboard extends LinearLayout {
         this.input=input;
         style=new Style(context);
         setBackgroundColor(BG);
+        setBaselineAligned(false);
         setClickable(true);
         setFocusableInTouchMode(true);
         setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
         setGravity(Gravity.CENTER_VERTICAL);
         scroll=new HorizontalScrollView(context);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setHorizontalFadingEdgeEnabled(true);
+        scroll.setFadingEdgeLength(style.dp(16));
         row=style.row();
+        row.setBaselineAligned(false);
         scroll.addView(row);
         addView(scroll,flex());
         style.space(this,4);
-        addView(button("Done",done));
+        Button close=button("Done",done);
+        close.setTextColor(TEAL);
+        close.setBackground(keyBackground(PANEL));
+        addView(close);
 
         special("Esc",27);
         ctrl=modifier("Ctrl",CTRL);
@@ -49,15 +59,24 @@ final class RemoteKeyboard extends LinearLayout {
         setVisibility(GONE);
     }
 
+    private InsetDrawable keyBackground(int color){
+        int inset=style.dp(6);
+        return new InsetDrawable(style.ripple(color,8),0,inset,0,inset);
+    }
     private Button button(String label,Runnable tap){
         Button b=style.button(label,false,tap);
-        b.setMinWidth(style.dp(48));b.setSingleLine();
-        b.setPadding(style.dp(12),0,style.dp(12),0);
+        b.setBackground(keyBackground(SOFT));
+        b.setTextSize(label.length()==1?20:14);
+        b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        b.setGravity(Gravity.CENTER);
+        b.setIncludeFontPadding(false);
+        b.setMinWidth(style.dp(48));b.setMaxLines(1);
+        b.setPadding(style.dp(9),0,style.dp(9),0);
         return b;
     }
     private void special(String label,int code){
         row.addView(button(label,()->{
-            if(connection!=null)connection.finishComposingText();
+            finishComposition();
             press(code);
         }));
         style.space(row,4);
@@ -76,25 +95,13 @@ final class RemoteKeyboard extends LinearLayout {
         boolean on=(modifiers&flag)!=0;
         key.setSelected(on);
         key.setTextColor(on?BG:INK);
-        key.setBackground(style.ripple(on?TEAL:SOFT,14));
+        key.setBackground(keyBackground(on?TEAL:SOFT));
     }
     private void press(int... keys){
         if(grant==0 || !hasWindowFocus() || keys.length==0)return;
         keys[0]|=modifiers;
         select(0);
         input.keys(grant,keys);
-    }
-    private void type(CharSequence text){
-        int[] keys=new int[text.length()];
-        for(int i=0;i<keys.length;i++){
-            keys[i]=character(text.charAt(i));
-            if(keys[i]==0){
-                select(0);
-                Toast.makeText(getContext(),"Use characters on a US PC keyboard.",Toast.LENGTH_SHORT).show();
-                return;
-            }
-        }
-        press(keys);
     }
 
     void open(long permission){
@@ -107,6 +114,9 @@ final class RemoteKeyboard extends LinearLayout {
         });
     }
     boolean showing(){return grant!=0;}
+    void finishComposition(){
+        if(connection!=null)connection.finishComposingText();
+    }
     void dismiss(){
         connection=null;
         grant=0;
@@ -116,28 +126,46 @@ final class RemoteKeyboard extends LinearLayout {
         setVisibility(GONE);
     }
     @Override public boolean onCheckIsTextEditor(){return true;}
+    @Override public boolean dispatchKeyEvent(KeyEvent event){
+        // Some soft keys, notably Backspace, arrive through the focused view.
+        if(event.getDeviceId()==KeyCharacterMap.VIRTUAL_KEYBOARD && connection!=null
+                && connection.sendKeyEvent(event))return true;
+        return super.dispatchKeyEvent(event);
+    }
     @Override public InputConnection onCreateInputConnection(EditorInfo info){
         if(!showing())return null;
-        info.inputType=InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD|
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        // The text and caret live on Windows. Advertising an empty local editor
+        // can make the IME suppress Backspace at what it sees as position zero.
+        info.inputType=InputType.TYPE_NULL;
         info.imeOptions=EditorInfo.IME_FLAG_NO_FULLSCREEN|EditorInfo.IME_FLAG_NO_EXTRACT_UI|
                 EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING|EditorInfo.IME_ACTION_NONE;
-        info.initialSelStart=info.initialSelEnd=0;
-        connection=new BaseInputConnection(this,true){
+        info.initialSelStart=info.initialSelEnd=-1;
+        connection=new BaseInputConnection(this,false){
+            private String composing="";
             private boolean active(){return this==connection && isFocused() && hasWindowFocus();}
-            @Override public boolean commitText(CharSequence text,int position){
+            private boolean updateText(CharSequence text,boolean pending){
                 if(!active())return false;
-                getEditable().clear();
-                type(text);
+                int[] keys=compositionKeys(composing,text);
+                composing=pending && keys!=null?text.toString():"";
+                if(keys==null){
+                    select(0);
+                    Toast.makeText(getContext(),"Use characters on a US PC keyboard.",Toast.LENGTH_SHORT).show();
+                }else press(keys);
                 return true;
             }
+            @Override public boolean setComposingText(CharSequence text,int position){
+                return updateText(text,true);
+            }
+            @Override public boolean commitText(CharSequence text,int position){
+                return updateText(text,false);
+            }
             @Override public boolean finishComposingText(){
-                if(active() && getEditable().length()>0)type(getEditable());
-                getEditable().clear();
-                return super.finishComposingText();
+                composing="";
+                return true;
             }
             @Override public boolean deleteSurroundingText(int before,int after){
                 if(!active() || before<0 || after<0 || before>32 || after>32)return false;
+                composing=composing.substring(0,Math.max(0,composing.length()-before));
                 int[] keys=new int[before+after];
                 Arrays.fill(keys,0,before,8);
                 Arrays.fill(keys,before,keys.length,46);
@@ -154,11 +182,20 @@ final class RemoteKeyboard extends LinearLayout {
             }
             @Override public boolean sendKeyEvent(KeyEvent event){
                 if(!active())return false;
-                if(event.getAction()==KeyEvent.ACTION_UP)return true;
-                if(event.getCharacters()!=null){type(event.getCharacters());return true;}
+                if(event.getAction()==KeyEvent.ACTION_MULTIPLE && event.getCharacters()!=null)
+                    return commitText(event.getCharacters(),1);
                 int vk=virtualKey(event.getKeyCode());
+                if(vk==0 && event.isPrintingKey()){
+                    int c=event.getUnicodeChar();
+                    if(c>=32 && c<=126)vk=character((char)c);
+                }
                 if(vk==0 || vk>=16 && vk<=18)return false;
-                press(vk|(event.isShiftPressed()?SHIFT:0)|(event.isAltPressed()?ALT:0)|(event.isCtrlPressed()?CTRL:0));
+                if(event.getAction()==KeyEvent.ACTION_UP)return true;
+                if(event.getAction()!=KeyEvent.ACTION_DOWN)return false;
+                int flags=(event.isShiftPressed()?SHIFT:0)|(event.isAltPressed()?ALT:0)|(event.isCtrlPressed()?CTRL:0);
+                if(vk==8 && flags==0)return deleteSurroundingText(1,0);
+                finishComposingText();
+                press(vk|flags);
                 return true;
             }
         };
