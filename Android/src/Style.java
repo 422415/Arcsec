@@ -49,6 +49,15 @@ final class Style {
         b.setOnClickListener(v->action.run());
         return b;
     }
+    ImageButton iconButton(int icon,String label,Runnable action){
+        ImageButton b=new ImageButton(ctx);
+        b.setImageResource(icon);
+        b.setContentDescription(label);
+        b.setBackground(ripple(SOFT,14));
+        b.setPadding(0,0,0,0);
+        b.setOnClickListener(v->action.run());
+        return b;
+    }
     static LinearLayout.LayoutParams fill(){return new LinearLayout.LayoutParams(-1,-2);}
     static LinearLayout.LayoutParams flex(){return new LinearLayout.LayoutParams(0,-2,1);}
     static void insets(View v,int pad) {
