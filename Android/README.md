@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.55.0 viewer with the Windows 0.67.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.55.1 viewer with the Windows 0.67.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.55.0 over versions 0.1.1 through 0.54.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.55.1 over versions 0.1.1 through 0.55.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -18,6 +18,8 @@ Paired phones can [control the desktop](#while-watching) with touch, the on-scre
 The host remembers one viewer. To keep an existing pairing, open **Use an invitation code** on the host, enter the phone address shown in Arcsec and create a one-time invitation. On the phone enter the host address and the private invitation code. Approve viewing on the PC.
 
 ## Away from home
+
+If a second PC already trusts this phone and you have its **PC add code**, choose **Add PC over Internet**, paste the entire code, then tap **Save and connect**. Only use an add code received privately from your own PC. It includes that PC’s certificate fingerprint, address and name along with the Internet route. Arcsec saves the PC after a successful authenticated connection. It will never replace a different saved PC at the same address. The shorter **Copy Internet setup code** option in Windows 0.67.0 works for a PC you already saved.
 
 For a **saved PC**, install both updates and enable Internet once on Windows. Choose **Stop sharing** if needed to see **Enable Internet**.
 

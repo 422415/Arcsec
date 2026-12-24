@@ -126,9 +126,11 @@ public final class ViewerActivity extends Activity {
         style.space(body,28);
         body.addView(style.label("Connect to a PC",26,INK,true),fill());
         style.space(body,8);
-        body.addView(style.label("Use an Internet invitation to view once, or pair nearby to save a PC.",15,DIM,false));
+        body.addView(style.label("Save a PC with an add code or pair nearby. An Internet invitation lets you view once.",15,DIM,false));
         style.space(body,12);
-        body.addView(style.button("Internet invitation",false,()->internet("Internet invitation",null)),fill());
+        body.addView(style.button("Add PC over Internet",false,()->internet("Add PC",null,true)),fill());
+        style.space(body,8);
+        body.addView(style.button("Internet invitation",false,()->internet("Internet invitation",null,false)),fill());
         if(message!=null){
             style.space(body,14);
             TextView m=style.label(message,15,INK,false);
@@ -193,24 +195,25 @@ public final class ViewerActivity extends Activity {
         }
         row.addView(style.button(trusted?"Connect":"Pair",true,()->connect(name,ip,null)));
         parent.addView(row,fill());
-        if(trusted)parent.addView(style.button("Internet",false,()->internet(name,ip)),fill());
+        if(trusted)parent.addView(style.button("Internet",false,()->internet(name,ip,false)),fill());
     }
 
     private String routeKey(String ip){
         return "iroh."+hosts.getString(ip,"").split("\n",2)[1];
     }
 
-    private void internet(String name,String ip){
-        boolean invited=ip==null;
+    private void internet(String name,String ip,boolean adding){
+        boolean invited=ip==null && !adding;
         LinearLayout form=style.column();
         int pad=style.dp(22);form.setPadding(pad,pad/2,pad,0);
-        String stored=invited?null:options.getString(routeKey(ip),null);
-        String help=invited?"Paste the private invitation within 15 minutes for one view-only session."
+        String stored=ip==null?null:options.getString(routeKey(ip),null);
+        String help=adding?"Use a private add code only from a PC you trust. It must already recognize this phone. Arcsec saves the PC after both devices verify each other."
+            :invited?"Paste the private invitation within 15 minutes for one view-only session."
             :stored!=null?"Connect to "+name+" using the saved Internet setup."
             :"Enable Internet in Arcsec on "+name+". Connect once on the same LAN to save it automatically, or paste the PC’s setup code here once.";
         form.addView(style.label(help+" iroh relays can see addresses and traffic volume.",15,DIM,false));
         EditText endpoint=new EditText(this);
-        endpoint.setHint(invited?"Paste Internet invitation":"Paste Internet setup code");
+        endpoint.setHint(adding?"Paste PC add code":invited?"Paste Internet invitation":"Paste Internet setup code");
         endpoint.setSingleLine();
         endpoint.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         endpoint.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -248,13 +251,19 @@ public final class ViewerActivity extends Activity {
         }
         ScrollView scroll=new ScrollView(this);
         scroll.addView(form);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Connect over the Internet").setView(scroll)
-            .setNegativeButton("Cancel",null).setPositiveButton("Connect",null).show();
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(adding?"Add PC over Internet":"Connect over the Internet").setView(scroll)
+            .setNegativeButton("Cancel",null).setPositiveButton(adding?"Save and connect":"Connect",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(!active || current!=null)return;
             String destination=endpoint.getText().toString().trim();
             try {
-                if(invited){
+                if(adding){
+                    var setup=InternetPeer.parseSetup(destination);
+                    if(hosts.contains(setup.host().getHostAddress()))
+                        throw new IOException("A PC is already saved at that address. Use Internet under Saved PCs.");
+                    current=new Attempt(null,setup.host(),setup.name(),null,setup.pin(),setup.route());
+                    endpoint.getText().clear();
+                }else if(invited){
                     String[] parts=LanSession.splitInternetInvitation(destination);
                     current=new Attempt(null,null,name,parts[1],null,parts[0]);
                     endpoint.getText().clear();
@@ -448,7 +457,7 @@ public final class ViewerActivity extends Activity {
                 CompletableFuture<DesktopView> view=new CompletableFuture<>();
                 runOnUiThread(()->{
                     if(current!=this)return;
-                    if(invitation==null && pin==null)
+                    if(invitation==null && !hosts.contains(host.getHostAddress()))
                         hosts.edit().putString(host.getHostAddress(),name+"\n"+Base64.getEncoder().encodeToString(fingerprint)).apply();
                     // A pasted code is saved only after the PC proves its existing pin.
                     if(pin!=null && (relay!=null || session.internetCode!=null))
