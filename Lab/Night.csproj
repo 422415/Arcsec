@@ -53,7 +53,7 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);transport/**;Android/bin/**;smoke-*/**;Arcsec-Night-*/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Windows/DesktopCapture.cs;../Windows/FramePacingTimer.cs;../Windows/HostPointer.cs;../Windows/InternetRelay.cs;../Windows/PreviewDecoder.cs;../Windows/StillText.cs;../Windows/WindowsInput.cs" />
+    <Compile Include="../Windows/DesktopCapture.cs;../Windows/FramePacingTimer.cs;../Windows/HostPointer.cs;../Windows/PreviewDecoder.cs;../Windows/StillText.cs;../Windows/WindowsInput.cs" />
     <Compile Remove="Drive/**/*.cs" Condition="'$(DriveBase)' == ''"/>
     <Compile Include="obj/drive-$(DriveBase)/*.cs" Condition="'$(DriveBase)' != ''"/>
     <ProjectReference Include="../Core/Arcsec.Core.csproj" Condition="'$(DriveBase)' == ''"/>
