@@ -204,6 +204,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     }
     boolean dismissKeyboard(){
         cancelKeyboardTap();
+        touch.wordTapUntil=-1;
         if(!keyboard.showing())return false;
         session.followCaret=false;
         keyboard.dismiss();
@@ -320,7 +321,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     }
     private boolean mouse(MotionEvent e){
         if(!hasWindowFocus() || !input.mouse(e,surface,screen.getWidth(),screen.getHeight()))return false;
-        if(e.getActionMasked()==MotionEvent.ACTION_DOWN){cancelKeyboardTap();lastTapU=-1;}
+        if(e.getActionMasked()==MotionEvent.ACTION_DOWN){cancelKeyboardTap();touch.wordTapUntil=-1;lastTapU=-1;}
         return true;
     }
     @Override public boolean onGenericMotionEvent(MotionEvent e){
@@ -396,8 +397,8 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
             cancelTouch();
             if(y>=screen.getHeight())return false;
             long grant=inside(x,y)?session.inputGrant():0;
-            touch.begin(x,y,0,grant,TAP);
-            if(grant!=0)postDelayed(hold,ViewConfiguration.getLongPressTimeout());
+            touch.beginTap(x,y,grant,e.getEventTime());
+            if(grant!=0 && touch.mode==TAP)postDelayed(hold,ViewConfiguration.getLongPressTimeout());
             return true;
         }
         if(touch.mode==IDLE)return true;
@@ -429,15 +430,25 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
             case TAP,HOLD -> {
                 if(up){
                     if(grant==0)performClick();
-                    else click(grant,touch.x,touch.y,touch.mode==HOLD);
+                    else{
+                        click(grant,touch.x,touch.y,touch.mode==HOLD);
+                        if(touch.mode==TAP && keyboard.showing())
+                            touch.wordTapUntil=e.getEventTime()+ViewConfiguration.getDoubleTapTimeout();
+                    }
                 }
+            }
+            case WORD_TAP -> {
+                // The first click already went out. Repeat it at the same PC
+                // point and keep the keyboard up if selection hides the caret.
+                if(up)input.click(grant,lastTapU,lastTapV,false,null);
             }
             case RIGHT_TAP -> {
                 if(up && e.getEventTime()-e.getDownTime()<=ViewConfiguration.getLongPressTimeout())
                     click(grant,touch.targetX,touch.targetY,true);
             }
             case DRAG -> {
-                if(previous!=DRAG)input.pointer(grant,2,u(touch.x),v(touch.y));
+                if(previous==WORD_TAP)input.pointer(grant,2,lastTapU,lastTapV);
+                else if(previous!=DRAG)input.pointer(grant,2,u(touch.x),v(touch.y));
                 if(up)input.pointer(grant,3,u(x),v(y));
                 else if(e.getEventTime()-lastDrag>=16){
                     input.pointer(grant,1,u(x),v(y));lastDrag=e.getEventTime();
