@@ -21,6 +21,15 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     private final Button stats,menu,keys;
     private final RemoteKeyboard keyboard;
     private final DesktopGesture touch;
+    private int secondPointer;
+    private float lastTapU=-1,lastTapV;
+    // Store the center in desktop coordinates so the keyboard can resize in several steps.
+    private static final class Viewport {
+        float u=.5f,v=.5f,zoom=1;
+    }
+    private final Viewport desktop=new Viewport(),typing=new Viewport();
+    private int typingWidth;
+    private float zoomBase=1;
     final RemoteControls input;
     private final LanSession session;
     private int width=1920,height=1080;
@@ -149,17 +158,30 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         if(current==permission)return;
         if(permission!=0)releaseInput();
         permission=current;
+        lastTapU=-1;
         keys.setEnabled(current!=0);
         keys.setText(current==0?"View only":"Keyboard");
         hint.setText(current==0?"View only  ·  Pinch to zoom, drag to pan":
-                "Tap to click  ·  Hold for right click or drag  ·  Pinch to zoom  ·  Swipe with two fingers to scroll");
+                "Tap to click  ·  Two-finger tap to right-click  ·  Hold to drag  ·  Pinch to zoom  ·  Swipe with two fingers to scroll");
         setControls(true);
     }
 
+    private boolean visiblePoint(float x,float y){
+        return x>=0 && y>=0 && x>=u(0) && x<=u(screen.getWidth()) && y>=v(0) && y<=v(screen.getHeight());
+    }
     private void openKeyboard(){
         updatePermission();
-        if(permission==0 || !hasWindowFocus())return;
+        if(permission==0 || !hasWindowFocus() || keyboard.showing())return;
         cancelTouch();
+        typingWidth=surface.getWidth();
+        float x=lastTapU,y=lastTapV;
+        if(!visiblePoint(x,y)){
+            x=pointerX/65535f;y=pointerY/65535f;
+        }
+        if(!visiblePoint(x,y)){
+            x=desktop.u;y=desktop.v;
+        }
+        typing.u=x;typing.v=y;typing.zoom=Math.max(2,desktop.zoom);
         keyboard.open(permission);
         setControls(false);
     }
@@ -205,23 +227,25 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         int w=screen.getWidth(),h=screen.getHeight();
         if(w<1 || h<1)return;
         float k=Math.min((float)w/width,(float)h/height);
-        int sw=Math.round(width*k),sh=Math.round(height*k);
-        if(surface.getWidth()>0 && surface.getHeight()>0){
-            translate(surface.getTranslationX()*sw/surface.getWidth(),surface.getTranslationY()*sh/surface.getHeight(),
-                    sw*surface.getScaleX(),sh*surface.getScaleY());
-        }
+        int sw=Math.max(1,Math.round(width*k)),sh=Math.max(1,Math.round(height*k));
+        Viewport view=keyboard.showing()?typing:desktop;
+        // Keep the pre-keyboard pixel scale even if the IME leaves only a narrow strip.
+        zoomBase=keyboard.showing()?Math.max(1,(float)typingWidth/sw):1;
+        float z=Math.max(1,view.zoom*zoomBase);
+        surface.setScaleX(z);surface.setScaleY(z);
+        translate((.5f-view.u)*sw*z,(.5f-view.v)*sh*z,sw*z,sh*z);
         surface.setLayoutParams(new LayoutParams(sw,sh,Gravity.CENTER));
         cursor.invalidate();
     }
     private void fit(){
-        surface.setScaleX(1);surface.setScaleY(1);
-        surface.setTranslationX(0);surface.setTranslationY(0);cursor.invalidate();
+        desktop.u=desktop.v=.5f;desktop.zoom=1;
+        resize();
     }
     @Override public void size(int w,int h,String decoder){
         post(()->{
             if(closed)return;
             if(width!=w || height!=h){
-                width=w;height=h;surface.getHolder().setFixedSize(w,h);fit();resize();
+                width=w;height=h;surface.getHolder().setFixedSize(w,h);resize();
             }
             metrics.setText(w+" × "+h+"   ·   "+decoder);
         });
@@ -243,7 +267,9 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         if(!focus)releaseInput();
     }
     private boolean mouse(MotionEvent e){
-        return hasWindowFocus() && input.mouse(e,surface,screen.getWidth(),screen.getHeight());
+        if(!hasWindowFocus() || !input.mouse(e,surface,screen.getWidth(),screen.getHeight()))return false;
+        if(e.getActionMasked()==MotionEvent.ACTION_DOWN)lastTapU=-1;
+        return true;
     }
     @Override public boolean onGenericMotionEvent(MotionEvent e){
         return mouse(e) || super.onGenericMotionEvent(e);
@@ -282,14 +308,23 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     }
     private void transform(float x,float y,float span){
         float old=surface.getScaleX();
-        float z=touch.span>0 && span>0?Math.max(1,Math.min(6,old*span/touch.span)):old;
+        float z=touch.span>0 && span>0?Math.max(1,Math.min(6*zoomBase,old*span/touch.span)):old;
         float cx=screen.getWidth()/2f,cy=screen.getHeight()/2f;
         float tx=x-cx-(touch.x-cx-surface.getTranslationX())*z/old;
         float ty=y-cy-(touch.y-cy-surface.getTranslationY())*z/old;
         surface.setScaleX(z);surface.setScaleY(z);
         translate(tx,ty,surface.getWidth()*z,surface.getHeight()*z);
+        Viewport view=keyboard.showing()?typing:desktop;
+        view.zoom=z/zoomBase;view.u=u(cx);view.v=v(cy);
         touch.x=x;touch.y=y;touch.span=span;
         cursor.invalidate();
+    }
+    private void click(long grant,float x,float y,boolean right){
+        float px=u(x),py=v(y);
+        if(!right){lastTapU=px;lastTapV=py;}
+        int down=right?4:2;
+        input.pointer(grant,down,px,py);
+        input.pointer(grant,down+1,px,py);
     }
     @Override public boolean onTouchEvent(MotionEvent e){
         if(mouse(e))return true;
@@ -309,20 +344,25 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         if(touch.mode==IDLE)return true;
         long grant=touch.grant;
         if(grant!=0 && grant!=session.inputGrant()){cancelTouch();return true;}
-        if(action==MotionEvent.ACTION_POINTER_UP){
-            // Rebase on the remaining finger. Lifting after a pinch never clicks or scrolls.
-            int i=1-e.getActionIndex();
-            touch.begin(e.getX(i),e.getY(i),0,0,PAN);
-            return true;
-        }
         if(e.getPointerCount()==2){
-            span=(float)Math.hypot(x-e.getX(1),y-e.getY(1));
-            x=(x+e.getX(1))/2;y=(y+e.getY(1))/2;
             if(action==MotionEvent.ACTION_POINTER_DOWN){
-                cancelTouch();
-                touch.begin(x,y,span,inside(x,y)?grant:0,TWO);
+                removeCallbacks(hold);
+                if(touch.mode==DRAG)cancelTouch();
+                secondPointer=e.getPointerId(e.getActionIndex());
+            }
+            int b=e.findPointerIndex(secondPointer),a=1-b;
+            if(b<0){cancelTouch();return true;}
+            float ax=e.getX(a),ay=e.getY(a),bx=e.getX(b),by=e.getY(b);
+            x=(ax+bx)/2;y=(ay+by)/2;
+            if(action==MotionEvent.ACTION_POINTER_DOWN)touch.pair(ax,ay,bx,by,inside(x,y)?grant:0);
+            touch.trackPair(ax,ay,bx,by);
+            if(action==MotionEvent.ACTION_POINTER_UP){
+                int i=1-e.getActionIndex();
+                touch.lift(e.getX(i),e.getY(i));
                 return true;
             }
+            if(action==MotionEvent.ACTION_POINTER_DOWN)return true;
+            span=(float)Math.hypot(ax-bx,ay-by);
         }
         boolean up=action==MotionEvent.ACTION_UP;
         DesktopGesture.Mode previous=touch.mode;
@@ -330,12 +370,12 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
             case TAP,HOLD -> {
                 if(up){
                     if(grant==0)performClick();
-                    else{
-                        int down=touch.mode==HOLD?4:2;
-                        input.pointer(grant,down,u(touch.x),v(touch.y));
-                        input.pointer(grant,down+1,u(touch.x),v(touch.y));
-                    }
+                    else click(grant,touch.x,touch.y,touch.mode==HOLD);
                 }
+            }
+            case RIGHT_TAP -> {
+                if(up && e.getEventTime()-e.getDownTime()<=ViewConfiguration.getLongPressTimeout())
+                    click(grant,touch.targetX,touch.targetY,true);
             }
             case DRAG -> {
                 if(previous!=DRAG)input.pointer(grant,2,u(touch.x),v(touch.y));

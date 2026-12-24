@@ -2,7 +2,7 @@
 
 Arcsec streams a Windows desktop to another PC or an Android phone. Android can view once using an Internet invitation, or pair on a trusted local network for repeat access. The Android viewer supports H.264 and HEVC, encrypted direct UDP video, and relay recovery. Automatic quality adjusts the stream as network conditions change.
 
-The current previews are **Windows 0.65.0** and **Android 0.52.0**. Existing Windows pairings and access settings carry over. On Android, install the update over your current viewer using the same signing key. See [touch controls and keyboard shortcuts](Android/README.md#while-watching).
+The current previews are **Windows 0.65.0** and **Android 0.53.0**. Existing Windows pairings and access settings carry over. On Android, install the update over your current viewer using the same signing key. See [touch controls and keyboard shortcuts](Android/README.md#while-watching).
 
 | Platform | Get started | Build |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ Choose **Stop and forget viewer** to stop and remove the pairing on the host, or
 
 ## Connect an Android phone over the Internet
 
-**One-time viewing** works without a prior LAN connection. In Windows 0.65.0, stop any existing share, select the screen and quality, then choose **Invite over Internet**. Confirm only when ready to share. Send the full invitation privately. On Android 0.52.0, choose **Internet invitation** and paste it within 15 minutes. Anyone with the invitation can start one view without further approval. The session ends on disconnect, when the host stops sharing or locks, or one hour after opening the address. It grants no input and saves no device. A new connection requires a fresh invitation.
+**One-time viewing** works without a prior LAN connection. In Windows 0.65.0, stop any existing share, select the screen and quality, then choose **Invite over Internet**. Confirm only when ready to share. Send the full invitation privately. On Android 0.53.0, choose **Internet invitation** and paste it within 15 minutes. Anyone with the invitation can start one view without further approval. The session ends on disconnect, when the host stops sharing or locks, or one hour after opening the address. It grants no input and saves no device. A new connection requires a fresh invitation.
 
 **Saved phone access** uses the pairing you set up on your private LAN.
 
