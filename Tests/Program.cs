@@ -1906,8 +1906,10 @@ listener = new TcpListener(local, Session.Port);
 listener.Start();
 try
 {
+    var phoneGrant = new InputGrant(_ => { }, () => { });
     var server = Session.ShareAsync(listener, local, legacyInvitation, (_, _) => Task.FromResult(true),
-        () => new VideoFrame(FrameCodec.Jpeg, frame, pointer), legacyStop.Token);
+        () => new VideoFrame(FrameCodec.Jpeg, frame, pointer), legacyStop.Token, grant: phoneGrant,
+        readCaret: () => new FramePointer(65534, 1));
     var legacySecret = Convert.FromBase64String(legacyInvitation.Code.Replace('-', '+').Replace('_', '/'));
     try
     {
@@ -1929,6 +1931,38 @@ try
         var legacyFrame = new byte[frame.Length];
         await tls.ReadExactlyAsync(legacyFrame, legacyStop.Token);
         Check(legacyFrame.SequenceEqual(frame), "legacy frame payload");
+
+        // The phone requests the extra position only after opening its keyboard.
+        phoneGrant.Allow();
+        var preference = new byte[RemoteInput.WireSize];
+        new RemoteInput(InputKind.PointerOverlay).Write(preference, 0);
+        await tls.WriteAsync(preference, legacyStop.Token);
+        new RemoteInput(InputKind.TrackCaret, 1).Write(preference, 0);
+        await tls.WriteAsync(preference, legacyStop.Token);
+        var header = new byte[12];
+        bool sawCaret = false;
+        while (true)
+        {
+            await tls.ReadExactlyAsync(header, legacyStop.Token);
+            uint flags = BinaryPrimitives.ReadUInt32BigEndian(header);
+            bool hasPointer = (flags & 0x4000_0000) != 0, hasCaret = (flags & 0x0800_0000) != 0;
+            if (hasPointer) await tls.ReadExactlyAsync(legacyFrame, legacyStop.Token);
+            if (hasCaret)
+            {
+                Check(hasPointer && BinaryPrimitives.ReadUInt16BigEndian(legacyFrame) == pointer.X,
+                    "caret does not replace the pointer");
+                await tls.ReadExactlyAsync(legacyFrame, legacyStop.Token);
+                Check(BinaryPrimitives.ReadUInt32BigEndian(legacyFrame) == 0xfffe0001, "normalized caret coordinates");
+            }
+            await tls.ReadExactlyAsync(legacyFrame, legacyStop.Token);
+            Check(legacyFrame.SequenceEqual(frame), "caret header preserves payload alignment");
+            if (sawCaret && BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(4)) == 0)
+            {
+                Check(!hasCaret, "revocation stops caret sharing");
+                break;
+            }
+            if (hasCaret) { sawCaret = true; phoneGrant.Revoke(); }
+        }
     }
     finally
     {

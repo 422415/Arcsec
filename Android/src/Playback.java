@@ -20,7 +20,7 @@ final class Playback {
     interface Display {
         long refreshPeriod();
         void size(int width,int height,String decoder);
-        void picture(long arrived,int x,int y);
+        void picture(long arrived,int x,int y,int caretX,int caretY);
         void stats(String summary,String detail);
     }
     private final LanSession session;
@@ -44,10 +44,11 @@ final class Playback {
 
     private static final class Frame {
         final long time,permission;
-        final int id,x,y,bytes,fps;
+        final int id,x,y,caretX,caretY,bytes,fps;
         final VideoConfig format;
         Frame(LanSession.Picture p,VideoConfig format){
             time=p.arrived;permission=p.permission;id=p.id;x=p.x;y=p.y;bytes=p.size;fps=p.fps;
+            caretX=p.caretX;caretY=p.caretY;
             this.format=format;
         }
     }
@@ -217,7 +218,7 @@ final class Playback {
             session.submitted(f.permission,now);
             if(shown<durations.length)durations[shown]=now-f.time;
             ++shown;
-            display.picture(f.time,f.x,f.y);
+            display.picture(f.time,f.x,f.y,f.caretX,f.caretY);
         }else ++late;
         session.receipt(f.id);
         double seconds=(now-measured)*1e-9;

@@ -17,6 +17,8 @@ internal sealed class WindowsInput(string displayName)
     private readonly HashSet<ushort> keys = new();
     private readonly HashSet<InputKind> buttons = new();
     private volatile Screen? target;
+    private readonly HostCaret caret = new();
+    internal FramePointer? ReadCaret() => target is { } display ? caret.Read(display.Bounds) : null;
     internal string DisplayName => target?.DeviceName ?? displayName;
 
     // A listening host can restore its original display between requests.
