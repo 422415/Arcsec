@@ -1308,8 +1308,8 @@ static HRESULT CreateEncoder(UINT fps, UINT bitrate, bool useWindowsCapture, voi
     const wchar_t* display = nullptr, bool hevc = false, UINT maxWidth = MaxWidth, UINT maxHeight = MaxHeight,
     ID3D11Device** retained = nullptr, bool main420 = false, bool internet = false) {
     if (!handle || !failedStage || !fps || fps > MaxFps) return E_INVALIDARG;
-    if (maxWidth < 2 || maxHeight < 2 || maxWidth > (hevc ? MaxHevcWidth : MaxWidth) ||
-        maxHeight > (hevc ? MaxHevcHeight : MaxHeight)) return E_INVALIDARG;
+    if (maxWidth < 2 || maxHeight < 2 || maxWidth > (hevc || main420 ? MaxHevcWidth : MaxWidth) ||
+        maxHeight > (hevc || main420 ? MaxHevcHeight : MaxHeight)) return E_INVALIDARG;
     *handle = nullptr;
     *failedStage = static_cast<UINT>(EncoderStage::Com);
     Apartment apartment;

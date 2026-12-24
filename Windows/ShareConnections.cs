@@ -138,6 +138,8 @@ internal sealed partial class ShareWindow
             nearbyWait.Visible = false;
             (host ? hostDigits : viewerDigits).Text = digits;
             (host ? hostCompare : viewerCompare).Visible = true;
+            if (tray.Visible)
+                tray.ShowBalloonTip(10000, "Arcsec pairing request", "Open Arcsec to compare the numbers.", ToolTipIcon.Info);
             (host ? confirmHost : confirmViewer).Enabled = true;
             (host ? hostStatus : viewStatus).Text = host
                 ? $"Request from {peer} to view {SharedScreen}."

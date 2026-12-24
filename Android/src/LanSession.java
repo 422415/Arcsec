@@ -28,6 +28,9 @@ final class LanSession implements Closeable {
     private static final int POINTER = 13, RECEIVED = 14, AVC = 17, TIMING = 25, HEVC420 = 26;
     private static final int TIMING_FLAG=0x0200_0000, HEVC_FLAG=0x0100_0000;
     boolean preferHevc,enableControl=true,tryDirectReceipts,tryDirectVideo,allowLocalVideo=true,requestFec=true;
+    int height60,height120;
+    float displayHz;
+    String decoderName;
     private volatile DirectVideo media;
     private static final int RESUME_RELAY=27, ACCEPT_XOR12=28, RESUME_UDP=29, ARRIVED=30;
     private volatile boolean onRelay;
@@ -44,7 +47,7 @@ final class LanSession implements Closeable {
     private static final int ACCEPT_PATH_TIMING=38, PATH_TIMING=0x1000_0000, RELAY_PULSE=-4;
     private static final int ACCEPT_DELIVERY_TIMING=39, DELIVERY_TIMING=0x0400_0000;
     private static final int ACCEPT_WAIT_REASON=40;
-    private static final int TRACK_CARET=41, CARET_FLAG=0x0800_0000;
+    private static final int TRACK_CARET=41, ANDROID_VIDEO=42, CARET_FLAG=0x0800_0000;
     volatile boolean followCaret;
     private boolean caretRequested;
     private boolean samplePaths;
@@ -285,6 +288,8 @@ final class LanSession implements Closeable {
                 send(ACCEPT_WAIT_REASON,0);
             }
         }
+        // The codec selection can release the first capture on the host.
+        if(height60!=0)send(ANDROID_VIDEO,(height60<<16)|height120);
         send(preferHevc?HEVC420:AVC,0);
         send(TIMING,0);
         send(POINTER,0);

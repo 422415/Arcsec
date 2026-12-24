@@ -31,13 +31,13 @@ final class VideoConfig {
             bits.ue();
             if(bits.ue()!=1)throw new IOException("Expected HEVC 4:2:0.");
             int w=bits.ue(),h=bits.ue();
-            if(w>1920 || h>1088)throw new IOException("Choose 1080p or lower on the PC.");
+            if(w>3840 || h>2176)throw new IOException("Choose 4K or lower on the PC.");
             if(bits.read(1)!=0){
                 w-=2*(bits.ue()+bits.ue());
                 h-=2*(bits.ue()+bits.ue());
             }
-            if(w<2 || h<2 || h>1080 || bits.ue()!=0 || bits.ue()!=0)
-                throw new IOException("Expected 8-bit HEVC at 1080p or lower.");
+            if(w<2 || h<2 || w>3840 || h>2160 || bits.ue()!=0 || bits.ue()!=0)
+                throw new IOException("Expected 8-bit HEVC at 4K or lower.");
             width=w;height=h;
             return;
         }

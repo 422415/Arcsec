@@ -342,6 +342,8 @@ final class Diagnostics {
         lastSubmit=now;
     }
 
+    synchronized int renderCount(){return renders;}
+
     synchronized void rendered(long ptsUs,long ns,long refreshPeriod){
         if(ended!=0 || ptsUs==Long.MAX_VALUE || ns<ptsUs*1000 ||
                 (renders>0 && (ptsUs<=lastPts || ns<lastRender)))return;

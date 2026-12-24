@@ -1857,9 +1857,11 @@ listener.Start();
 try
 {
     var phoneGrant = new InputGrant(_ => { }, () => { });
+    var androidSizes = new List<(int, int)>();
     var server = Session.ShareAsync(listener, local, legacyInvitation, (_, _) => Task.FromResult(true),
         () => new VideoFrame(FrameCodec.Jpeg, frame, pointer), legacyStop.Token, grant: phoneGrant,
-        readCaret: () => new FramePointer(65534, 1));
+        readCaret: () => new FramePointer(65534, 1),
+        setAndroidVideo: (height60, height120) => androidSizes.Add((height60, height120)));
     var legacySecret = Convert.FromBase64String(legacyInvitation.Code.Replace('-', '+').Replace('_', '/'));
     try
     {
@@ -1885,6 +1887,9 @@ try
         // The phone requests the extra position only after opening its keyboard.
         phoneGrant.Allow();
         var preference = new byte[RemoteInput.WireSize];
+        new RemoteInput((InputKind)42, 2160, 1440).Write(preference, 0);
+        await tls.WriteAsync(preference, legacyStop.Token);
+        await tls.WriteAsync(preference, legacyStop.Token);
         new RemoteInput(InputKind.PointerOverlay).Write(preference, 0);
         await tls.WriteAsync(preference, legacyStop.Token);
         new RemoteInput(InputKind.TrackCaret, 1).Write(preference, 0);
@@ -1920,6 +1925,7 @@ try
         legacyStop.Cancel();
         await ObserveStopAsync(server);
     }
+    Check(androidSizes.SequenceEqual([(2160, 1440)]), "Android declares decoder limits once per connection");
     Console.WriteLine("PASS viewers without cursor capability keep the original frame format");
 }
 finally { listener.Stop(); }
@@ -1932,6 +1938,12 @@ var uhd = VideoProfile.Choices.Single(p => p.Hevc444 && !p.Scroll && p.Width == 
 Check(uhd.Height == 2160 && uhd.EncoderBitrate(true, 120) == 72_000_000
     && uhd.EncoderBitrate(false, 120) == 36_000_000 && uhd.EncoderBitrate(true, 60) == 36_000_000,
     "4K120 keeps its full per-frame budget only on a capable HEVC connection");
+Check(uhd.ForAndroid(2160, 2160) is { Width: 3840, Height: 2160, FramesPerSecond: 120, Hevc444: false }
+    && uhd.ForAndroid(2160, 1440) is { Height: 2160, FramesPerSecond: 60 }
+    && uhd.ForAndroid(1080, 1080) is { Height: 1080, FramesPerSecond: 120 }
+    && VideoProfile.AndroidChoices.Single(p => p.Height == 720 && p.FramesPerSecond == 30)
+        .ForAndroid(2160, 2160) is { Width: 1280, Height: 720, FramesPerSecond: 30 }
+    && uhd.Hevc444 && uhd.FramesPerSecond == 120, "Android caps preserve the Windows profile");
 
 foreach (int targetRate in new[] { 60, 120 })
 {

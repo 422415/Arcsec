@@ -12,7 +12,7 @@ public enum InputKind : byte
     DisplayedFrame, LocalCursor, RequestStillText, AcceptLargeHevc444, AcceptMixedText, AcceptLargeMixedText,
     AcceptScroll, RequestFrameTiming, AcceptHevc420, ResumeRelay, AcceptXor12, ResumeUdp, VideoArrived,
     RetryCandidate1, RetryCandidate2, RetryCandidate3, RelayRepair, AcceptRelayWindow, RelayCache, AcceptRelayRefresh,
-    AcceptPathTiming, AcceptDeliveryTiming, AcceptWaitReason, TrackCaret
+    AcceptPathTiming, AcceptDeliveryTiming, AcceptWaitReason, TrackCaret, AndroidVideo
 }
 
 public readonly record struct RemoteInput(InputKind Kind, ushort A = 0, ushort B = 0)
@@ -38,6 +38,8 @@ public readonly record struct RemoteInput(InputKind Kind, ushort A = 0, ushort B
         InputKind.VideoReceived or InputKind.DisplayedFrame or InputKind.RequestStillText or InputKind.ResumeRelay
             or InputKind.ResumeUdp or InputKind.VideoArrived => ReceivedFrameCount != 0,
         InputKind.LocalCursor or InputKind.TrackCaret => A <= 1 && B == 0,
+        // Maximum landscape height at 60 and 120 fps respectively.
+        InputKind.AndroidVideo => A is 1080 or 1440 or 2160 && B is 0 or 720 or 1080 or 1440 or 2160 && B <= A,
         InputKind.RetryCandidate1 or InputKind.RetryCandidate2 or InputKind.RetryCandidate3 or InputKind.RelayRepair => true,
         InputKind.RelayCache => ReceivedFrameCount < (1u << DirectVideo.Window) && (ReceivedFrameCount & 1) == 0,
         _ => false
@@ -219,6 +221,25 @@ public sealed record VideoProfile(string Name, int Width, int Height, int Frames
         new VideoProfile("Fast scrolling · 4K / 60 fps", 3840, 2160, StandardGpuFrameRate, 88, UseGpu: true) { Hevc444 = true, Scroll = true, Bitrate = 36_000_000 },
         new VideoProfile("Fast scrolling · 4K / 120 fps", 3840, 2160, Session.MaximumFramesPerSecond, 88, UseGpu: true) { Hevc444 = true, Scroll = true, Bitrate = 72_000_000 }
     });
+
+    public static IReadOnlyList<VideoProfile> AndroidChoices { get; } =
+        (from height in new[] { 720, 1080, 1440, 2160 }
+         from fps in new[] { 30, 60, 120 }
+         let resolution = height == 2160 ? "4K" : $"{height}p"
+         select new VideoProfile($"{resolution} at {fps} fps", height * 16 / 9, height, fps, 88, UseGpu: true)
+         {
+             Bitrate = height switch { 2160 => 36_000_000, 1440 => 24_000_000, 720 => 8_000_000,
+                 _ => VideoAdaptation.InitialBitrateMbps * 1_000_000 }
+         }).ToArray();
+
+    public VideoProfile ForAndroid(int height60, int height120)
+    {
+        if (!UseGpu) return this;
+        int height = Math.Min(Height, height60);
+        int fps = height <= height120 ? FramesPerSecond : Math.Min(FramesPerSecond, StandardGpuFrameRate);
+        return this with { Width = height * 16 / 9, Height = height, FramesPerSecond = fps,
+            Hevc444 = false, MixedText = false, Scroll = false, Bitrate = EncoderBitrate(false, fps) };
+    }
 
     public static VideoProfile Desktop(int width, int height)
     {

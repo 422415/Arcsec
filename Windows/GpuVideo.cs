@@ -224,6 +224,9 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     private int forceJpeg;
     private bool acceptsSparseVideo, useHevc, hevcFailed;
     private bool useMain420, main420Failed, reducedResolution;
+    private sealed record AndroidSelection(VideoProfile Profile, bool Adaptive);
+    private AndroidSelection? pendingAndroid;
+    private bool android;
     private volatile bool viewerMain420;
     private volatile bool viewerHevc, viewerLargeHevc;
     private bool WantsHevc => profile.Hevc444 && viewerHevc && !hevcFailed;
@@ -349,6 +352,8 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     // thread opens or switches encoders, including a later request for H.264.
     public void SetHevc444(bool enabled) => viewerHevc = enabled;
     public void SetHevc420(bool enabled) => viewerMain420 = enabled;
+    public void SetAndroidVideo(VideoProfile selected, bool automatic) =>
+        Volatile.Write(ref pendingAndroid, new AndroidSelection(selected, automatic));
     public void AllowLargeHevc444() => viewerLargeHevc = true;
     public int FrameRate() => Math.Min(adaptation?.FramesPerSecond ?? encoderRate,
         profile.UseGpu && jpeg is not null ? VideoProfile.Choices[2].FramesPerSecond : encoderRate);
@@ -365,6 +370,23 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
 
     public VideoFrame? Capture()
     {
+        // On a LAN the first capture can precede the viewer's codec selection.
+        // Switch sources only on the capture thread, never on the input reader.
+        if (!android && Volatile.Read(ref pendingAndroid) is { } phone)
+        {
+            android = true;
+            DisposeEncoder();
+            jpeg?.Dispose();
+            jpeg = null;
+            preferWindowsCapture = null;
+            firstGpuAttempt = lastGpu = 0;
+            sentGpuFrame = false;
+            profile = phone.Profile;
+            adaptive = phone.Adaptive;
+            encoderRate = profile.FramesPerSecond;
+            adaptation = adaptive ? new(profile, internet) : null;
+            appliedBitrate = internet && adaptive ? VideoAdaptation.InternetStartupMbps : profile.Bitrate / 1_000_000;
+        }
         RefreshDisplay();
         if (!profile.UseGpu)
             return Jpeg(profile);
@@ -381,9 +403,9 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
         bool wantMain420 = !wantHevc && viewerMain420 && !main420Failed;
         // Reopen on a clean reference boundary with new parameter sets.
         // Only the encoded image changes size. The desktop stays native.
-        bool reduce = internet && !wantHevc && adaptation?.ReducedResolution == true;
+        bool reduce = internet && !wantHevc && profile.Height > 720 && adaptation?.ReducedResolution == true;
         bool resizing = reduce != reducedResolution;
-        bool resizeInPlace = resizing && encoder != 0 && useMain420 && wantMain420;
+        bool resizeInPlace = resizing && encoder != 0 && useMain420 && wantMain420 && profile.Height == 1080;
         if (wantHevc != useHevc || useMain420 != wantMain420 || resizing)
         {
             if (!resizeInPlace) DisposeEncoder();
@@ -404,8 +426,8 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
             bool useWindowsCapture = preferWindowsCapture.Value != triedOtherCapture;
             if (encoder == 0 || resizeInPlace)
             {
-                bool large = useHevc && viewerLargeHevc && profile.Width > Session.MaximumWidth;
-                int bitrate = profile.EncoderBitrate(large, encoderRate);
+                bool large = (useHevc && viewerLargeHevc || useMain420 && android) && profile.Width > Session.MaximumWidth;
+                int bitrate = profile.EncoderBitrate(large && useHevc, encoderRate);
                 if (adaptation is not null && !useHevc)
                 {
                     // A capture retry can reopen the encoder before picture two.
@@ -421,8 +443,8 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
                     activeDevice = devices?.Take() ?? 0;
                     var result = NativeVideo.LanOpenVideoEncoder(DisplayName, encoderRate, bitrate, useWindowsCapture ? 1 : 0,
                         (useHevc ? 1 : useMain420 ? 2 : 0) | (internet ? 4 : 0),
-                        large ? profile.Width : reducedResolution ? 1280 : Session.MaximumWidth,
-                        large ? profile.Height : reducedResolution ? 720 : Session.MaximumHeight,
+                        reducedResolution ? 1280 : large ? profile.Width : Math.Min(profile.Width, Session.MaximumWidth),
+                        reducedResolution ? 720 : large ? profile.Height : Math.Min(profile.Height, Session.MaximumHeight),
                         ref activeDevice, out encoder, out stage);
                     NativeVideo.Check(result, NativeVideo.EncoderStage(stage));
                 }
@@ -472,9 +494,11 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
                 sentGpuFrame = true;
                 restartedAfterDisplayChange = false;
                 string codec = useHevc ? "libaji HEVC 4:4:4" : useMain420 ? "GPU HEVC 4:2:0" : "GPU H.264";
-                if (reducedResolution) codec += " · 720p cap";
-                else if (profile.Width > Session.MaximumWidth && !(useHevc && viewerLargeHevc))
+                if (android) codec = "Android · " + codec;
+                if (reducedResolution || profile.Height == 720) codec += " · 720p cap";
+                else if (profile.Width > Session.MaximumWidth && !(useHevc && viewerLargeHevc || useMain420 && android))
                     codec += " · 1080p cap";
+                else if (android) codec += $" · {profile.Height}p cap";
                 var status = adaptation is null
                     ? $"{codec} · Hardware capture and encoding active · {FrameRate()} fps cap"
                     : !adaptation.CanAdjustBitrate
@@ -507,6 +531,8 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
         {
             if (useMain420)
             {
+                if (CanRetryAt60 && profile.Width > Session.MaximumWidth && error is NativeVideoException)
+                    return RetryAt60(error.Message);
                 main420Failed = true;
                 PublishStatus($"HEVC 4:2:0 unavailable ({error.Message}) · Switching to H.264");
                 return null;
@@ -530,6 +556,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
         if (Stopwatch.GetElapsedTime(lastGpu == 0 ? firstGpuAttempt : lastGpu) > TimeSpan.FromSeconds(2))
         {
             const string reason = "GPU encoder did not produce a frame.";
+            if (useMain420 && CanRetryAt60 && profile.Width > Session.MaximumWidth) return RetryAt60(reason);
             if (useMain420) { main420Failed = true; return null; }
             if (!triedOtherCapture) return RetryOtherCapture(reason);
             return CanRetryAt60 ? RetryAt60(reason) : FallBack(reason);
@@ -557,7 +584,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
         if (adaptive)
             adaptation = new VideoAdaptation(profile with { FramesPerSecond = encoderRate }, internet);
         reducedRateReason = $"120 fps unavailable ({reason})";
-        PublishStatus($"{reducedRateReason} · Trying 60 fps {(useHevc ? "HEVC 4:4:4" : "H.264")}");
+        PublishStatus($"{reducedRateReason} · Trying 60 fps {(useHevc ? "HEVC 4:4:4" : useMain420 ? "HEVC 4:2:0" : "H.264")}");
         return null;
     }
 

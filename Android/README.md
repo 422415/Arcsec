@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.57.0 viewer with the Windows 0.67.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.58.0 viewer with the Windows 0.68.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.57.0 over versions 0.1.1 through 0.56.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.58.0 over versions 0.1.1 through 0.57.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -29,7 +29,7 @@ For a **saved PC**, install both updates and enable Internet once on Windows. Ch
 
 For a **one-time view**, choose **Invite over Internet** on Windows and confirm the selected display. Send the invitation privately. Anyone with it can use **Internet invitation** on Android within 15 minutes for one view-only session. This does not save a PC.
 
-On compatible phones, **Prefer 120 Hz display** requests a higher refresh rate during Internet viewing. This can use more battery. Clear it to leave the choice to Android. The stream still targets 60 fps. Check **Stats** for the current display rate. **Copy logs** counts render callbacks by the display rate reported during playback, so changes are visible even when the final rate looks normal.
+Under **Viewer settings**, **Prefer 120 Hz display** requests a compatible 120 Hz display mode during both LAN and Internet sessions. It can use more battery. Android chooses the active refresh rate. Check **Stats** for the rate reported during playback.
 
 iroh handles discovery and transport. The PC publishes its relay location. Relays can see network addresses, timing and traffic volume. The phone and PC verify each other’s saved certificates over TLS 1.3. Keep setup codes private. Streaming can use several gigabytes of mobile data per hour.
 
@@ -86,9 +86,13 @@ With control enabled, the viewer briefly checks the Windows caret position after
 
 Swipe the keyboard row sideways for arrows, editing keys, **PgUp**, **PgDn** and **F1–F11**. The phone keyboard’s Backspace deletes to the left of the caret. **Del** on the shortcut row deletes to the right. Typing uses a US PC layout. On an attached keyboard, **F12** releases held buttons and keys. The dot follows the PC cursor. Leaving Arcsec closes the session.
 
-The viewer defaults to H.264. To compare codecs, play the same minute of motion twice with **Prefer HEVC 4:2:0** off and then on. Reconnect after changing the setting. Check **Stats** for the actual decoder. Automatic quality keeps HEVC across network interruptions. If the HEVC encoder fails, Windows can switch to H.264. Windows can also fall back to JPEG if hardware encoding fails. If HEVC fails on your phone, clear the preference. Video uses MediaCodec directly on a SurfaceView.
+To give the phone a separate target, stop sharing on Windows and choose **Share this PC → Android quality**. Choose **Same as Windows** to follow the Windows profile, or select a resolution and frame rate and set **Adjust Android quality automatically** independently. Start sharing and reconnect. Windows remembers the phone settings. Targets are upper limits. Arcsec never enlarges a smaller desktop to make a 4K stream. If the phone can decode 4K at 60 fps but only 1440p at 120 fps, choose 1440p for the higher frame rate.
 
-The overlay counts pictures submitted to the display queue per second. Its p95 covers the time from receipt of a complete compressed picture on the phone through decoder queueing and submission to the display. It excludes PC capture, encoding, network transit and screen scanout. Repeated source images can count as separate submissions. The bitrate is compressed video payload. Skips count decoded pictures withheld from presentation in that interval.
+**Prefer HEVC** is on by default for new installs. Turn it on for 1440p and 4K. H.264 and older hosts are limited to 1080p. Reconnect after changing the setting. Check **Stats** for the actual decoder. Automatic quality keeps HEVC across network interruptions. If the HEVC encoder fails, Windows can switch to H.264. Windows can also fall back to JPEG if hardware encoding fails. If HEVC fails on your phone, clear the preference. Video uses MediaCodec directly on a SurfaceView.
+
+The overlay shows stream dimensions, submitted fps, MediaCodec Surface callbacks per second and the display rate in Hz. Callbacks can arrive late or in batches. The p95 covers the time from receipt of a complete compressed picture on the phone through decoder queueing and submission to the display. It excludes PC capture, encoding, network transit and screen scanout. Repeated source images can count as separate submissions. The bitrate is compressed video payload. Skips count decoded pictures withheld from presentation in that interval.
+
+To share a screenshot of the desktop or Stats, enable **Allow screenshots and screen recording while viewing** under **Viewer settings** before connecting. This also allows capture of private content on the remote desktop. Turn it off after use. Setup and pairing screens stay protected.
 
 ## Copying a log
 
