@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.55.3 viewer with the Windows 0.67.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.56.0 viewer with the Windows 0.67.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.55.3 over versions 0.1.1 through 0.55.2 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.56.0 over versions 0.1.1 through 0.55.3 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -79,9 +79,9 @@ The toolbar and stats start hidden. When the paired PC allows control, tap the k
 | Scroll a page | Swipe vertically with two fingers over the page at any zoom. At **Fit**, a one-finger swipe also scrolls. |
 | Type or use a shortcut | Tap the keyboard icon or **Keyboard** in the open toolbar. Tap **Alt+Tab** directly, or select **Ctrl**, **Alt** or **Shift** before the next key. Tap a selected modifier again to cancel it. |
 
-Tap a text field, then tap the keyboard icon. The viewer zooms to at least 2× the original fit. With Windows 0.66.0 and Android 0.54.0 or newer, it follows the typing position as you type or press **Tab** or **Shift+Tab**. It keeps the view steady until the caret approaches an edge or moves outside the view. You can still pinch and pan. **Done** or Back restores your previous view.
+Tap a text field to open the keyboard and zoom to at least 2× the original fit. Tap another field to keep typing. Tap outside the field, press **Done**, or use Back to hide the keyboard and restore your previous view. The viewer follows the typing position as you type or press **Tab** or **Shift+Tab**. You can still pinch and pan.
 
-The PC sends the caret position only while the keyboard is open and control is allowed. Some apps expose only the location of the focused field. If the PC supplies neither position, zoom starts at your last visible tap, the visible PC pointer or the screen center. You can pan to another field manually.
+With control enabled, the viewer briefly checks the Windows caret position after a tap and follows it while the keyboard is open. Some apps report only the center of the focused field or no position at all. If the keyboard doesn't open automatically, tap the keyboard icon and pan to the field as needed.
 
 Swipe the keyboard row sideways for arrows, editing keys, **PgUp**, **PgDn** and **F1–F11**. The phone keyboard’s Backspace deletes to the left of the caret. **Del** on the shortcut row deletes to the right. Typing uses a US PC layout. On an attached keyboard, **F12** releases held buttons and keys. The dot follows the PC cursor. Leaving Arcsec closes the session.
 

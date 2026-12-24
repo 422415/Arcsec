@@ -14,6 +14,34 @@ final class DesktopGesture {
 
     DesktopGesture(float slop,float step){this.slop=slop;this.step=step;}
 
+    /** Match a desktop tap to the focus Windows reports on subsequent pictures. */
+    static final class KeyboardTap {
+        enum Result { WAIT, SHOW, HIDE }
+        final long grant;
+        final float u,v;
+        volatile long sentAt;
+        private long pointedAt;
+
+        KeyboardTap(long grant,float u,float v){this.grant=grant;this.u=u;this.v=v;}
+
+        Result picture(long arrived,int x,int y,int caretX,int caretY){
+            long sent=sentAt;
+            if(sent==0 || arrived<sent)return Result.WAIT;
+            // Ignore pictures still showing the pointer at its old location.
+            // Some editors hide it, in which case allow time for the round trip.
+            if(x>=0 && y>=0){
+                if(Math.abs(x/65535f-u)>.006f || Math.abs(y/65535f-v)>.006f)return Result.WAIT;
+            }else if(arrived-sent<90_000_000L)return Result.WAIT;
+            if(pointedAt==0)pointedAt=arrived;
+            long elapsed=arrived-pointedAt;
+            // UI Automation can take another sample to reflect a field change.
+            // In wide empty fields the insertion point can be far to the left.
+            if(caretX>=0 && caretY>=0 && Math.abs(caretY/65535f-v)<=.035f)
+                return elapsed>=75_000_000L?Result.SHOW:Result.WAIT;
+            return elapsed>=250_000_000L?Result.HIDE:Result.WAIT;
+        }
+    }
+
     void begin(float x,float y,float span,long grant,Mode mode){
         this.x=x;this.y=wheelY=y;this.span=span;this.grant=grant;this.mode=mode;
     }

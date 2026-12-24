@@ -7,6 +7,8 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import org.arcsec.viewer.DesktopGesture.KeyboardTap;
+import static org.arcsec.viewer.DesktopGesture.KeyboardTap.Result.*;
 import static org.arcsec.viewer.DesktopGesture.Mode.*;
 import static org.arcsec.viewer.RemoteControls.*;
 
@@ -91,6 +93,17 @@ public final class DesktopControlsTest {
     }
 
     private static void caret() throws Exception {
+        KeyboardTap tap=new KeyboardTap(7,.5f,.5f);
+        tap.sentAt=10_000_000L;
+        check(tap.picture(5_000_000L,32768,32768,1234,32768)==WAIT);
+        check(tap.picture(80_000_000L,9000,32768,1234,32768)==WAIT);
+        check(tap.picture(100_000_000L,32768,32768,-1,-1)==WAIT);
+        check(tap.picture(190_000_000L,32768,32768,1234,32768)==SHOW);
+        KeyboardTap outside=new KeyboardTap(7,.5f,.8f);
+        outside.sentAt=10_000_000L;
+        check(outside.picture(110_000_000L,-1,-1,1234,32768)==WAIT);
+        check(outside.picture(200_000_000L,-1,-1,-1,-1)==WAIT);
+        check(outside.picture(380_000_000L,-1,-1,-1,-1)==HIDE);
         try(var session=new LanSession()){
             var out=new ByteArrayOutputStream();
             field(session,"out").set(session,out);
