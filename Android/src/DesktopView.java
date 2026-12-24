@@ -18,7 +18,8 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     private final Runnable lost;
     private final HorizontalScrollView controls;
     private final TextView metrics,detail,waiting,hint;
-    private final Button stats,menu,keys;
+    private final Button stats,keys;
+    private final LinearLayout shortcuts;
     private final RemoteKeyboard keyboard;
     private final DesktopGesture touch;
     private int secondPointer;
@@ -33,7 +34,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     final RemoteControls input;
     private final LanSession session;
     private int width=1920,height=1080;
-    private boolean showStats=true,imeVisible;
+    private boolean showStats,imeVisible;
     private long permission,lastDrag;
     private volatile boolean waitingForFrame=true;
     private volatile boolean closed;
@@ -111,21 +112,25 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         keys.setEnabled(false);
         row.addView(keys);s.space(row,5);
         row.addView(s.button("Fit",false,this::fit));s.space(row,5);
-        stats=s.button("Stats on",false,this::toggleStats);
+        stats=s.button("Stats off",false,this::toggleStats);
         row.addView(stats);s.space(row,5);
         row.addView(s.button("Copy logs",false,copyLogs));s.space(row,5);
         row.addView(s.button("Disconnect",true,leave));s.space(row,5);
         row.addView(s.button("Hide",false,hide));
         chrome.addView(controls,fill());s.space(chrome,6);
-        menu=s.button("Controls",false,this::performClick);
-        menu.setAlpha(.85f);
+        shortcuts=s.column();
+        shortcuts.setAlpha(.85f);
+        insets(shortcuts,s.dp(8));
+        shortcuts.addView(s.iconButton(R.drawable.keyboard,"Keyboard",this::openKeyboard),s.dp(48),s.dp(48));
+        s.space(shortcuts,4);
+        ImageButton menu=s.iconButton(R.drawable.more,"Controls",this::performClick);
+        shortcuts.addView(menu,s.dp(48),s.dp(48));
         LayoutParams edge=new LayoutParams(-2,-2,Gravity.END|Gravity.CENTER_VERTICAL);
-        edge.setMargins(s.dp(8),0,s.dp(8),0);
-        screen.addView(menu,edge);
+        screen.addView(shortcuts,edge);
         menu.setOnLongClickListener(v->{
             boolean atEnd=(edge.gravity&Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK)==Gravity.END;
             edge.gravity=(atEnd?Gravity.START:Gravity.END)|Gravity.CENTER_VERTICAL;
-            menu.setLayoutParams(edge);
+            shortcuts.setLayoutParams(edge);
             return true;
         });
         hint=s.label("View only  ·  Pinch to zoom, drag to pan",13,TEAL,false);
@@ -136,7 +141,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
             chrome.addView(t,-2,-2);s.space(chrome,4);
         }
         screen.addView(chrome,new LayoutParams(-1,-2,Gravity.TOP));
-        setControls(true);
+        setControls(false);
     }
     private void toggleStats(){
         showStats=!showStats;
@@ -147,7 +152,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         if(visible && controls.getVisibility()!=VISIBLE)controls.scrollTo(0,0);
         controls.setVisibility(visible?VISIBLE:GONE);
         hint.setVisibility(visible?VISIBLE:GONE);
-        menu.setVisibility(!visible && permission!=0 && !keyboard.showing()?VISIBLE:GONE);
+        shortcuts.setVisibility(!visible && permission!=0 && !keyboard.showing()?VISIBLE:GONE);
         detail.setVisibility(visible && showStats?VISIBLE:GONE);
         metrics.setVisibility(showStats && !keyboard.showing()?VISIBLE:GONE);
         removeCallbacks(hide);
@@ -164,7 +169,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         keys.setText(current==0?"View only":"Keyboard");
         hint.setText(current==0?"View only  ·  Pinch to zoom, drag to pan":
                 "Tap to click  ·  Two-finger tap to right-click  ·  Hold to drag  ·  Pinch to zoom  ·  Swipe with two fingers to scroll");
-        setControls(true);
+        setControls(controls.getVisibility()==VISIBLE);
     }
 
     private boolean visiblePoint(float x,float y){

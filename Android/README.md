@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.55.1 viewer with the Windows 0.67.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.55.2 viewer with the Windows 0.67.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.55.1 over versions 0.1.1 through 0.55.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.55.2 over versions 0.1.1 through 0.55.1 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -69,7 +69,7 @@ On supported phones, **Kernel timestamps** counts UDP datagrams with a receive t
 
 Pinch to zoom up to 6×. Drag with one finger to pan the enlarged picture. Choose **Fit** to see the whole desktop again. In view-only sessions, including one-time invitations, tap the picture to show the toolbar. Zoom and pan stay on your phone.
 
-When the paired PC allows control, tap **Controls** to show the toolbar. Hold **Controls** to move it to the opposite edge if it covers something.
+The toolbar and stats start hidden. When the paired PC allows control, tap the keyboard icon to type or **⋯** to open the toolbar. Hold **⋯** to move both buttons to the opposite edge. Tap **Stats off** in the toolbar to show live stats.
 
 | Action | Gesture |
 | --- | --- |
@@ -77,9 +77,9 @@ When the paired PC allows control, tap **Controls** to show the toolbar. Hold **
 | Right-click | Tap with two fingers. Place the first finger on the target. You can also hold with one finger, then lift. |
 | Drag an item or select text | Hold, move your finger, then lift. |
 | Scroll a page | Swipe vertically with two fingers over the page at any zoom. At **Fit**, a one-finger swipe also scrolls. |
-| Type or use a shortcut | Tap **Keyboard** on the toolbar. Tap **Alt+Tab** directly, or select **Ctrl**, **Alt** or **Shift** before the next key. Tap a selected modifier again to cancel it. |
+| Type or use a shortcut | Tap the keyboard icon or **Keyboard** in the open toolbar. Tap **Alt+Tab** directly, or select **Ctrl**, **Alt** or **Shift** before the next key. Tap a selected modifier again to cancel it. |
 
-Tap a text field, then choose **Controls → Keyboard**. The viewer zooms to at least 2× the original fit. With Windows 0.66.0 and Android 0.54.0, it follows the typing position as you type or press **Tab** or **Shift+Tab**. It keeps the view steady until the caret approaches an edge or moves outside the view. You can still pinch and pan. **Done** or Back restores your previous view.
+Tap a text field, then tap the keyboard icon. The viewer zooms to at least 2× the original fit. With Windows 0.66.0 and Android 0.54.0 or newer, it follows the typing position as you type or press **Tab** or **Shift+Tab**. It keeps the view steady until the caret approaches an edge or moves outside the view. You can still pinch and pan. **Done** or Back restores your previous view.
 
 The PC sends the caret position only while the keyboard is open and control is allowed. Some apps expose only the location of the focused field. If the PC supplies neither position, zoom starts at your last visible tap, the visible PC pointer or the screen center. You can pan to another field manually.
 
