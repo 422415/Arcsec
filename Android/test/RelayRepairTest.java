@@ -763,6 +763,20 @@ public final class RelayRepairTest {
             catch(IOException expected){}
         }
         System.out.println("PASS Internet invitations require a desktop route and complete code");
+        byte[] info=ByteBuffer.allocate(40).put(new byte[32]).putInt(0xc0a80102).put("PC-1".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).array();
+        info[0]=42;
+        var encoder=java.util.Base64.getUrlEncoder().withoutPadding();
+        String addCode=route+"."+encoder.encodeToString(info);
+        var setup=InternetPeer.parseSetup(addCode);
+        if(!setup.route().equals(route) || setup.pin().length!=32 || setup.pin()[0]!=42 ||
+           !setup.host().getHostAddress().equals("192.168.1.2") || !setup.name().equals("PC-1"))
+            throw new AssertionError("PC identity or route changed during import");
+        info[32]=127;
+        for(String invalid:new String[]{route,route+"#"+code,route+"."+encoder.encodeToString(info)}){
+            try {InternetPeer.parseSetup(invalid);throw new AssertionError("Accepted invalid add code");}
+            catch(IOException expected){}
+        }
+        System.out.println("PASS adding a PC requires a pinned route and private LAN address");
         relayFirst();
         pairedPaths();
         long live=silentUdp(true,true), quiet=silentUdp(false,false), shared=silentUdp(false,true);
