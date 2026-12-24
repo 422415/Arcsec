@@ -5,6 +5,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -121,6 +122,22 @@ final class RemoteControls {
                 if((chord&CTRL)!=0)session.control(grant,10,17,0);
             }
         });
+    }
+
+    // An IME may send "h", "he", "hey", then commit "hey". Only change the
+    // suffix already sent to the PC, and validate the replacement before erasing.
+    static int[] compositionKeys(String previous,CharSequence text){
+        int same=0;
+        while(same<previous.length() && same<text.length() && previous.charAt(same)==text.charAt(same))same++;
+        int erase=previous.length()-same;
+        int[] keys=new int[erase+text.length()-same];
+        Arrays.fill(keys,0,erase,8);
+        for(int i=same;i<text.length();i++){
+            int key=character(text.charAt(i));
+            if(key==0)return null;
+            keys[erase+i-same]=key;
+        }
+        return keys;
     }
 
     // Arcsec sends Windows virtual keys. The two punctuation rows follow a US PC layout.

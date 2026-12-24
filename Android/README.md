@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.55.2 viewer with the Windows 0.67.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.55.3 viewer with the Windows 0.67.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.55.2 over versions 0.1.1 through 0.55.1 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.55.3 over versions 0.1.1 through 0.55.2 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -83,7 +83,7 @@ Tap a text field, then tap the keyboard icon. The viewer zooms to at least 2× t
 
 The PC sends the caret position only while the keyboard is open and control is allowed. Some apps expose only the location of the focused field. If the PC supplies neither position, zoom starts at your last visible tap, the visible PC pointer or the screen center. You can pan to another field manually.
 
-Swipe the keyboard row sideways for arrows, editing keys, **PgUp**, **PgDn** and **F1–F11**. Typing uses a US PC layout. On an attached keyboard, **F12** releases held buttons and keys. The dot follows the PC cursor. Leaving Arcsec closes the session.
+Swipe the keyboard row sideways for arrows, editing keys, **PgUp**, **PgDn** and **F1–F11**. The phone keyboard’s Backspace deletes to the left of the caret. **Del** on the shortcut row deletes to the right. Typing uses a US PC layout. On an attached keyboard, **F12** releases held buttons and keys. The dot follows the PC cursor. Leaving Arcsec closes the session.
 
 The viewer defaults to H.264. To compare codecs, play the same minute of motion twice with **Prefer HEVC 4:2:0** off and then on. Reconnect after changing the setting. Check **Stats** for the actual decoder. Automatic quality keeps HEVC across network interruptions. If the HEVC encoder fails, Windows can switch to H.264. Windows can also fall back to JPEG if hardware encoding fails. If HEVC fails on your phone, clear the preference. Video uses MediaCodec directly on a SurfaceView.
 
