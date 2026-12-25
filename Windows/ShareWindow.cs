@@ -325,7 +325,7 @@ internal sealed partial class ShareWindow : Form
         controlStatus.Text = "Control revoked. Screen sharing continues.";
     }
 
-    private const string ApplicationTitle = "Arcsec 0.68.0 preview";
+    private const string ApplicationTitle = "Arcsec 0.69.0 preview";
 
     private void RefreshCaptureDisplays()
     {

@@ -44,6 +44,9 @@ internal sealed class WindowsInput(string displayName)
             Release();
             return;
         }
+        if (input.Kind == InputKind.LeftDown)
+            caret.BeforeLeftDown(new Point(display.Left + FramePointer.ToPixel(input.A, display.Width),
+                display.Top + FramePointer.ToPixel(input.B, display.Height)));
         if (input.Kind is >= InputKind.Move and <= InputKind.MiddleUp)
         {
             var desktop = SystemInformation.VirtualScreen;
@@ -62,6 +65,7 @@ internal sealed class WindowsInput(string displayName)
                 if (up) keys.Remove(input.A);
                 else
                 {
+                    caret.ClearClick();
                     keys.Add(input.A);
                     if (input.A is 0x08 or 0x0D or 0x20 or 0x2E or >= 0x30 and <= 0x6F or >= 0xBA)
                         Interlocked.Exchange(ref ResponseHint100ns, -Stopwatch.GetElapsedTime(0).Ticks);
@@ -97,6 +101,7 @@ internal sealed class WindowsInput(string displayName)
 
     public void Release()
     {
+        caret.ClearClick();
         LocalCursor = false;
         Dragging = false;
         Interlocked.Exchange(ref ResponseHint100ns, 0);

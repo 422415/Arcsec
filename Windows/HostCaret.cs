@@ -8,14 +8,34 @@ namespace Arcsec;
 internal sealed class HostCaret
 {
     private sealed record Sample(nint Focus, long Started, Point Position);
+    private sealed record Click(nint ActiveTarget, long Started);
+    private volatile Click? click;
     private volatile Sample? latest;
     private Task? query;
     private long started;
+
+    internal void BeforeLeftDown(Point point)
+    {
+        // Hit-test before SendInput can activate the window. A taskbar click
+        // can also restore a focused edit in an entirely different window.
+        const uint GA_ROOT = 2;
+        nint active = GetForegroundWindow();
+        nint target = GetAncestor(WindowFromPoint(point), GA_ROOT);
+        click = new Click(target == active ? active : 0, Stopwatch.GetTimestamp());
+    }
+
+    internal void ClearClick() => click = null;
 
     internal FramePointer? Read(Rectangle display)
     {
         var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
         if (!GetGUIThreadInfo(0, ref info) || info.Focus == 0) return null;
+
+        // During Android's 850 ms tap check, a restored caret is not evidence
+        // that the user tapped a field. The next click or keystroke takes over.
+        var tap = click;
+        if (tap is not null && (tap.ActiveTarget == 0 || tap.ActiveTarget != info.Active)
+            && Stopwatch.GetElapsedTime(tap.Started).TotalMilliseconds < 850) return null;
 
         Point? position = NativePosition(info) ?? AccessiblePosition(info.Focus);
         if (position is not { } point || !display.Contains(point)) return null;
@@ -94,6 +114,12 @@ internal sealed class HostCaret
         public int Left, Top, Right, Bottom;
     }
 
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern nint WindowFromPoint(Point point);
+    [DllImport("user32.dll")]
+    private static extern nint GetAncestor(nint window, uint flags);
     [DllImport("user32.dll")]
     private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")]
