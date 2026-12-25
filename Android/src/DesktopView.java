@@ -417,6 +417,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         if(touch.mode==IDLE)return true;
         long grant=touch.grant;
         if(grant!=0 && grant!=session.inputGrant()){cancelTouch();return true;}
+        DesktopGesture.Mode previous=touch.mode;
         if(e.getPointerCount()==2){
             if(action==MotionEvent.ACTION_POINTER_DOWN){
                 removeCallbacks(hold);
@@ -427,19 +428,19 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
             if(b<0){cancelTouch();return true;}
             float ax=e.getX(a),ay=e.getY(a),bx=e.getX(b),by=e.getY(b);
             x=(ax+bx)/2;y=(ay+by)/2;
-            if(action==MotionEvent.ACTION_POINTER_DOWN)touch.pair(ax,ay,bx,by,inside(x,y)?grant:0);
-            touch.trackPair(ax,ay,bx,by);
+            if(action==MotionEvent.ACTION_POINTER_DOWN){
+                touch.pair(ax,ay,bx,by,inside(x,y)?grant:0);
+                return true;
+            }
+            if(touch.movePair(ax,ay,bx,by)==PINCH)span=(float)Math.hypot(ax-bx,ay-by);
             if(action==MotionEvent.ACTION_POINTER_UP){
                 int i=1-e.getActionIndex();
                 touch.lift(e.getX(i),e.getY(i));
                 return true;
             }
-            if(action==MotionEvent.ACTION_POINTER_DOWN)return true;
-            span=(float)Math.hypot(ax-bx,ay-by);
-        }
+        }else touch.move(x,y,surface.getScaleX()>1);
         boolean up=action==MotionEvent.ACTION_UP;
-        DesktopGesture.Mode previous=touch.mode;
-        switch(touch.move(x,y,span,surface.getScaleX()>1)){
+        switch(touch.mode){
             case TAP,HOLD -> {
                 if(up){
                     if(grant==0)performClick();
@@ -471,7 +472,8 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
                 if(previous!=SCROLL)input.pointer(grant,1,u(touch.x),v(touch.y));
                 input.wheel(grant,touch.wheel(y));
             }
-            case PAN,PINCH -> transform(x,y,span);
+            case PAN -> transform(x,y,0);
+            case PINCH -> transform(x,y,span);
             default -> {}
         }
         if(up){removeCallbacks(hold);touch.mode=IDLE;}

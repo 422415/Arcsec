@@ -20,11 +20,11 @@ public final class DesktopControlsTest {
     private static void gestures(){
         DesktopGesture g=new DesktopGesture(8,36);
         g.begin(100,200,0,7,TAP);
-        check(g.move(103,198,0,false)==TAP);
+        check(g.move(103,198,false)==TAP);
         g.wordTapUntil=400;
         g.beginTap(110,204,7,245);
-        check(g.move(110,204,0,true)==WORD_TAP);
-        check(g.move(140,204,0,true)==DRAG);
+        check(g.move(110,204,true)==WORD_TAP);
+        check(g.move(140,204,true)==DRAG);
         g.beginTap(110,204,7,300);
         check(g.mode==TAP);
         g.wordTapUntil=600;
@@ -37,35 +37,49 @@ public final class DesktopControlsTest {
         g.beginTap(145,204,8,950);
         check(g.mode==TAP);
         g.begin(100,200,0,7,TAP);
-        check(g.move(104,156,0,false)==SCROLL && g.wheel(156)==-120);
+        check(g.move(104,156,false)==SCROLL && g.wheel(156)==-120);
         check(g.wheel(127)==-120 && g.wheel(164)==120);
+        g.pair(104,164,105,244,7);
+        check(g.mode==SCROLL && g.wheel(204)==0 && g.wheel(240)==120);
         g.begin(100,200,0,7,TAP);
-        check(g.move(100,100,0,true)==PAN);
+        check(g.move(100,100,true)==PAN);
         g.begin(60,200,0,7,TAP);
         g.pair(60,200,140,200,7);
-        g.trackPair(62,199,138,201);
+        g.movePair(62,199,138,201);
         g.lift(138,201);
-        check(g.move(138,202,0,false)==RIGHT_TAP && g.targetX==60 && g.targetY==200 && g.grant==7);
+        check(g.move(138,202,false)==RIGHT_TAP && g.targetX==60 && g.targetY==200 && g.grant==7);
         g.begin(60,200,0,7,TAP);
         g.pair(60,200,140,200,7);
-        g.trackPair(60,210,140,190);
+        g.movePair(60,210,140,190);
         g.lift(60,210);
         check(g.mode==PAN && g.grant==0);
         g.begin(60,200,0,7,TAP);
         g.pair(60,200,140,200,7);
-        check(g.move(100,155,82,true)==SCROLL);
+        check(g.movePair(59,155,141,155)==SCROLL);
         g.lift(59,155);
+        check(g.mode==IDLE);
+        // One finger leads, then both move up at different speeds. Spacing
+        // drifts even more during the swipe and the trailing finger lifts.
+        g.begin(100,120,0,7,TAP);
+        g.pair(100,120,100,200,7);
+        check(g.movePair(100,100,100,200)==TWO);
+        check(g.movePair(100,84,100,192)==SCROLL);
+        check(g.movePair(100,28,100,192)==SCROLL && g.wheel(110)==-120);
+        g.lift(100,28);
+        check(g.move(100,10,true)==IDLE);
+        g.begin(60,200,0,7,TAP);
+        g.pair(60,200,140,200,7);
+        check(g.movePair(47,196,153,196)==PINCH);
+        check(g.movePair(47,100,153,100)==PINCH);
+        g.lift(47,100);
         check(g.mode==PAN);
         g.begin(60,200,0,7,TAP);
         g.pair(60,200,140,200,7);
-        check(g.move(100,196,106,false)==PINCH);
-        check(g.move(100,100,106,true)==PINCH);
-        g.lift(47,100);
-        check(g.mode==PAN);
+        check(g.movePair(60,200,100,200)==PINCH);
         g.begin(100,200,0,7,HOLD);
-        check(g.move(100,100,0,true)==DRAG);
+        check(g.move(100,100,true)==DRAG);
         g.begin(100,200,0,0,TAP);
-        check(g.move(100,100,0,false)==PAN);
+        check(g.move(100,100,false)==PAN);
         check(coordinate(relative(250,500,-100,1200))==24576);
     }
 

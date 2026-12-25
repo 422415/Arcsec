@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.58.0 viewer with the Windows 0.68.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.59.0 viewer with the Windows 0.68.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.58.0 over versions 0.1.1 through 0.57.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.59.0 over versions 0.1.1 through 0.58.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -77,7 +77,7 @@ The toolbar and stats start hidden. When the paired PC allows control, tap the k
 | Select a word with the keyboard open | Double-tap the word, then type to replace it. In editors that support it, drag on the second tap to extend the selection by whole words. |
 | Right-click | Tap with two fingers. Place the first finger on the target. You can also hold with one finger, then lift. |
 | Drag an item or select text | Hold, move your finger, then lift. |
-| Scroll a page | Swipe vertically with two fingers over the page at any zoom. At **Fit**, a one-finger swipe also scrolls. |
+| Scroll a page | Swipe up or down with two fingers at any zoom. Small changes in finger spacing are fine. Lift both fingers before pinching to zoom. At **Fit**, a one-finger swipe also scrolls. |
 | Type or use a shortcut | Tap the keyboard icon or **Keyboard** in the open toolbar. Tap **Alt+Tab** directly, or select **Ctrl**, **Alt** or **Shift** before the next key. Tap a selected modifier again to cancel it. |
 
 Tap a text field to open the keyboard and zoom to at least 2× the original fit. Tap another field to keep typing. Tap outside the field, press **Done**, or use Back to hide the keyboard and restore your previous view. The viewer follows the typing position as you type or press **Tab** or **Shift+Tab**. You can still pinch and pan.
