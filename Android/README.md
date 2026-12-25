@@ -1,6 +1,6 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.59.0 viewer with the Windows 0.68.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.59.0 viewer with the Windows 0.69.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
@@ -80,7 +80,7 @@ The toolbar and stats start hidden. When the paired PC allows control, tap the k
 | Scroll a page | Swipe up or down with two fingers at any zoom. Small changes in finger spacing are fine. Lift both fingers before pinching to zoom. At **Fit**, a one-finger swipe also scrolls. |
 | Type or use a shortcut | Tap the keyboard icon or **Keyboard** in the open toolbar. Tap **Alt+Tab** directly, or select **Ctrl**, **Alt** or **Shift** before the next key. Tap a selected modifier again to cancel it. |
 
-Tap a text field to open the keyboard and zoom to at least 2× the original fit. Tap another field to keep typing. Tap outside the field, press **Done**, or use Back to hide the keyboard and restore your previous view. The viewer follows the typing position as you type or press **Tab** or **Shift+Tab**. You can still pinch and pan.
+Tapping another window brings it forward without opening the keyboard or zooming in. Tap a text field in the active window to open the keyboard and zoom to at least 2× the original fit. Tap another field to keep typing. Tap outside the field, press **Done**, or use Back to hide the keyboard and restore your previous view. The viewer follows the typing position as you type or press **Tab** or **Shift+Tab**. You can still pinch and pan.
 
 With control enabled, the viewer briefly checks the Windows caret position after a tap and follows it while the keyboard is open. Some apps report only the center of the focused field or no position at all. If the keyboard doesn't open automatically, tap the keyboard icon and pan to the field as needed.
 
