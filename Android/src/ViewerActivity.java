@@ -66,11 +66,12 @@ public final class ViewerActivity extends Activity {
         else finish();
     }
 
-    private void copyLogs(){
-        String version;
-        try {version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
+    private String version(){
+        try {return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
         catch(PackageManager.NameNotFoundException e){throw new IllegalStateException(e);}
-        String header="Arcsec "+version+" | Android "+Build.VERSION.RELEASE+" | "+
+    }
+    private void copyLogs(){
+        String header="Arcsec "+version()+" | Android "+Build.VERSION.RELEASE+" | "+
                 Build.MANUFACTURER+" "+Build.MODEL+"\n";
         ClipData clip=ClipData.newPlainText("Arcsec diagnostics",header+beforeRetry+latest.report());
         PersistableBundle extras=new PersistableBundle();
@@ -130,68 +131,98 @@ public final class ViewerActivity extends Activity {
     private void brand(LinearLayout body){
         LinearLayout header=style.row();
         ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.launcher);
-        header.addView(icon,style.dp(46),style.dp(46));style.space(header,12);
+        header.addView(icon,style.dp(42),style.dp(42));style.space(header,10);
         header.addView(style.label("Arcsec",23,INK,true),flex());
-        TextView tag=style.label("LAN + Internet",13,TEAL,true);
-        tag.setBackground(style.box(0xff133532,18));
-        int d=style.dp(10);tag.setPadding(d,d/2,d,d/2);header.addView(tag);
+        if(current==null)header.addView(style.iconButton(R.drawable.settings,"Viewer settings",this::settings),style.dp(48),style.dp(48));
         body.addView(header,fill());
     }
     private void home(){
         stopDiscovery();
         LinearLayout body=screen();brand(body);
-        style.space(body,28);
-        body.addView(style.label("Connect to a PC",26,INK,true),fill());
-        style.space(body,8);
-        body.addView(style.label("Save a PC with an add code or pair nearby. An Internet invitation lets you view once.",15,DIM,false));
-        style.space(body,12);
-        body.addView(style.button("Add PC over Internet",false,()->internet("Add PC",null,true)),fill());
-        style.space(body,8);
-        body.addView(style.button("Internet invitation",false,()->internet("Internet invitation",null,false)),fill());
         if(message!=null){
             style.space(body,14);
             TextView m=style.label(message,15,INK,false);
             m.setBackground(style.box(SOFT,14));int p=style.dp(13);m.setPadding(p,p,p,p);
             body.addView(m,fill());message=null;
         }
-        if(latest!=null){
-            style.space(body,12);
-            body.addView(style.button("Copy logs",false,this::copyLogs),fill());
-        }
         saved=style.column();body.addView(saved,fill());
         savedRows();
         style.space(body,24);
         LinearLayout row=style.row();
         row.addView(style.label("Nearby PCs",19,INK,true),flex());
-        row.addView(style.button("Refresh",false,this::discover));
+        ImageButton refresh=style.iconButton(R.drawable.refresh,"Refresh nearby PCs",this::discover);
+        refresh.setBackground(style.ripple(0,24));
+        row.addView(refresh,style.dp(48),style.dp(48));
         body.addView(row,fill());
         list=style.column();body.addView(list,fill());
         status=style.label("",14,DIM,false);style.space(body,8);body.addView(status,fill());
-        style.space(body,22);
-        body.addView(style.button("Enter LAN address or invitation",false,this::manual),fill());
-        style.space(body,20);
-        body.addView(style.label("Viewer settings",17,INK,true));
-        option(body,"control","Use touch, keyboard and mouse when allowed by the PC",true);
-        option(body,"hevc","Prefer HEVC (required above 1080p)",true);
-        if(highRefreshMode()!=null)option(body,"highRate","Prefer 120 Hz display on LAN and Internet",true);
-        option(body,"screenshots","Allow screenshots and screen recording while viewing",false);
-        local=style.label("",13,DIM,false);local.setGravity(Gravity.CENTER);
-        style.space(body,14);body.addView(local,fill());style.space(body,16);
+        local=style.label("",13,DIM,false);
+        style.space(body,12);body.addView(local,fill());
         discover();
     }
+    private void settings(){
+        LinearLayout body=style.column();
+        int p=style.dp(22);body.setPadding(p,p/2,p,0);
+        body.addView(style.label("Access",14,TEAL,true));
+        option(body,"control","Use touch, keyboard and mouse when allowed by the PC",true);
+        option(body,"screenshots","Allow screenshots and screen recording while viewing",false);
+        style.space(body,16);
+        body.addView(style.label("Display",14,TEAL,true));
+        if(highRefreshMode()!=null)option(body,"highRate","Prefer 120 Hz display",true);
+        option(body,"hevc","Prefer HEVC (required above 1080p)",true);
+        style.space(body,16);
+        style.divider(body);
+        style.space(body,14);
+        if(latest!=null){
+            body.addView(style.button("Copy last session logs",false,this::copyLogs),fill());
+            style.space(body,12);
+        }
+        body.addView(style.label("Arcsec "+version(),13,DIM,false));
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        new AlertDialog.Builder(this).setTitle("Viewer settings").setView(scroll).setPositiveButton("Done",null).show();
+    }
     private void option(LinearLayout body,String key,String text,boolean defaultValue){
-        CheckBox box=new CheckBox(this);
-        box.setText(text);box.setTextColor(INK);box.setTextSize(15);box.setMinHeight(style.dp(46));
+        Switch box=new Switch(this);
+        box.setText(text);box.setTextColor(INK);box.setTextSize(15);box.setMinHeight(style.dp(52));
+        box.setSwitchPadding(style.dp(16));
         box.setChecked(options.getBoolean(key,defaultValue));
         box.setOnCheckedChangeListener((v,value)->options.edit().putBoolean(key,value).apply());
         body.addView(box,fill());
     }
+    private LinearLayout connectionChoices(Runnable close){
+        LinearLayout panel=style.card();
+        panel.setPadding(style.dp(16),style.dp(4),style.dp(16),style.dp(4));
+        style.action(panel,R.drawable.globe,"Add PC over Internet","Save a PC with its add code",
+                ()->{close.run();internet("Add PC",null,true);});
+        style.divider(panel);
+        style.action(panel,R.drawable.invitation,"Internet invitation","View once with a private invitation",
+                ()->{close.run();internet("Internet invitation",null,false);});
+        style.divider(panel);
+        style.action(panel,R.drawable.computer,"Enter local address","Pair or use a local invitation",
+                ()->{close.run();manual();});
+        return panel;
+    }
+    private void addPc(){
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Add a PC").setNegativeButton("Cancel",null).create();
+        ScrollView scroll=new ScrollView(this);scroll.addView(connectionChoices(dialog::dismiss));
+        dialog.setView(scroll);
+        dialog.show();
+    }
     private void savedRows(){
         saved.removeAllViews();
-        if(hosts.getAll().isEmpty())return;
+        var devices=hosts.getAll();
         style.space(saved,24);
-        saved.addView(style.label("Saved PCs",19,INK,true),fill());
-        for(Map.Entry<String,?> entry:hosts.getAll().entrySet()){
+        if(devices.isEmpty()){
+            saved.addView(style.label("Connect to a PC",24,INK,true));
+            style.space(saved,16);
+            saved.addView(connectionChoices(()->{}),fill());
+            return;
+        }
+        LinearLayout heading=style.row();
+        heading.addView(style.label("Saved PCs",21,INK,true),flex());
+        heading.addView(style.button("+ Add PC",false,this::addPc));
+        saved.addView(heading,fill());
+        for(Map.Entry<String,?> entry:devices.entrySet()){
             String ip=entry.getKey(),name=entry.getValue().toString().split("\n",2)[0];
             addComputer(saved,name,ip,true);
         }
@@ -199,22 +230,27 @@ public final class ViewerActivity extends Activity {
 
     private void addComputer(LinearLayout parent,String name,String ip,boolean trusted){
         style.space(parent,10);
-        LinearLayout row=style.row();
-        row.setBackground(style.box(PANEL,18));
-        int p=style.dp(14);row.setPadding(p,p,p,p);
+        LinearLayout card=style.card(),row=style.row();
+        ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.computer);
+        row.addView(icon,style.dp(26),style.dp(26));style.space(row,12);
         LinearLayout labels=style.column();
         TextView pc=style.label(name,17,INK,true);pc.setMaxLines(2);
         labels.addView(pc);labels.addView(style.label(ip,13,DIM,false));
-        labels.setOnClickListener(v->connect(name,ip,null));
         row.addView(labels,flex());
+        card.addView(row,fill());
         if(trusted){
-            Button more=style.button("⋮",false,()->forget(name,ip));
-            more.setContentDescription("Forget "+name);
-            row.addView(more);style.space(row,8);
-        }
-        row.addView(style.button(trusted?"Connect":"Pair",true,()->connect(name,ip,null)));
-        parent.addView(row,fill());
-        if(trusted)parent.addView(style.button("Internet",false,()->internet(name,ip,false)),fill());
+            ImageButton more=style.iconButton(R.drawable.more,"Manage "+name,()->forget(name,ip));
+            more.setBackground(style.ripple(0,24));
+            row.addView(more,style.dp(48),style.dp(48));
+            style.space(card,14);
+            LinearLayout routes=style.row();
+            boolean remote=options.contains(routeKey(ip));
+            routes.addView(style.button("Local network",!remote,()->connect(name,ip,null)),flex());
+            style.space(routes,10);
+            routes.addView(style.button("Internet",remote,()->internet(name,ip,false)),flex());
+            card.addView(routes,fill());
+        }else row.addView(style.button("Pair",true,()->connect(name,ip,null)));
+        parent.addView(card,fill());
     }
 
     private String routeKey(String ip){
@@ -226,11 +262,11 @@ public final class ViewerActivity extends Activity {
         LinearLayout form=style.column();
         int pad=style.dp(22);form.setPadding(pad,pad/2,pad,0);
         String stored=ip==null?null:options.getString(routeKey(ip),null);
-        String help=adding?"Use a private add code only from a PC you trust. It must already recognize this phone. Arcsec saves the PC after both devices verify each other."
-            :invited?"Paste the private invitation within 15 minutes for one view-only session."
-            :stored!=null?"Connect to "+name+" using the saved Internet setup."
-            :"Enable Internet in Arcsec on "+name+". Connect once on the same LAN to save it automatically, or paste the PC’s setup code here once.";
-        form.addView(style.label(help+" iroh relays can see addresses and traffic volume.",15,DIM,false));
+        String help=adding?"Only use a code from a PC you trust. It must already recognize this phone."
+            :invited?"Use your invitation within 15 minutes for one view-only session."
+            :stored!=null?"Connect over the Internet using your saved setup."
+            :"Enable Internet on "+name+". Paste its setup code or connect once on the same local network.";
+        form.addView(style.label(help,15,INK,false));
         EditText endpoint=new EditText(this);
         endpoint.setHint(adding?"Paste PC add code":invited?"Paste Internet invitation":"Paste Internet setup code");
         endpoint.setSingleLine();
@@ -238,24 +274,34 @@ public final class ViewerActivity extends Activity {
         endpoint.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         if(stored!=null){
             endpoint.setVisibility(View.GONE);
+            style.space(form,12);
             form.addView(style.button("Use a new setup code",false,()->{
                 endpoint.setVisibility(View.VISIBLE);
                 endpoint.requestFocus();
             }),fill());
         }
         form.addView(endpoint,fill());
+        style.space(form,16);
+        form.addView(style.label("Relays can see addresses and traffic volume. Direct video is on by default and shares addresses with the PC and Cloudflare STUN.",13,DIM,false));
+        style.space(form,10);
+        LinearLayout advanced=style.column();
+        advanced.setVisibility(View.GONE);
+        Button toggle=style.button("Connection options",false,()->advanced.setVisibility(
+                advanced.getVisibility()==View.GONE?View.VISIBLE:View.GONE));
+        form.addView(toggle,fill());
+        form.addView(advanced,fill());
         CheckBox feedback=new CheckBox(this);
-        feedback.setText("Try direct encrypted video. Both devices check their addresses with Cloudflare STUN and share them with each other.");
+        feedback.setText("Try direct encrypted video");
         feedback.setChecked(true);
-        form.addView(feedback,fill());
+        advanced.addView(feedback,fill());
         CheckBox fec=new CheckBox(this);
-        fec.setText("Recover lost video packets (PC 0.13+, uses extra data)");
+        fec.setText("Recover lost video packets (uses extra data)");
         fec.setChecked(true);
         feedback.setOnCheckedChangeListener((button,checked)->fec.setEnabled(checked));
-        form.addView(fec,fill());
+        advanced.addView(fec,fill());
         ScrollView scroll=new ScrollView(this);
         scroll.addView(form);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(adding?"Add PC over Internet":"Connect over the Internet").setView(scroll)
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(adding?"Add PC over Internet":invited?"Internet invitation":name).setView(scroll)
             .setNegativeButton("Cancel",null).setPositiveButton(adding?"Save and connect":"Connect",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(!active || current!=null)return;
@@ -316,13 +362,13 @@ public final class ViewerActivity extends Activity {
         Nearby net=network();
         discovery=net;
         if(net==null){
-            local.setText("");status.setText("Nearby pairing needs Wi-Fi. You can use an Internet invitation from anywhere.");return;
+            local.setText("");status.setText("Join the PC’s Wi-Fi network to pair nearby.");return;
         }
         local.setText("This phone   ·   "+net.local.getHostAddress());
         status.setText("Looking for PCs on this network…");
         handler.postDelayed(()->{
             if(discovery==net && list.getChildCount()==0)
-                status.setText("No pairing invitations yet. You can also enter the address shown on the PC.");
+                status.setText("Choose Start pairing on the PC to make it appear here.");
         },4200);
         new Thread(()->{
             try{
@@ -336,7 +382,7 @@ public final class ViewerActivity extends Activity {
                             "Confirm the same eight digits on both devices.");
                 }));
             }catch(IOException | SecurityException e){
-                runOnUiThread(()->{if(discovery==net)status.setText("Discovery unavailable. Enter the PC address below.");});
+                runOnUiThread(()->{if(discovery==net)status.setText("Discovery unavailable. Choose Enter local address to connect.");});
             }
         },"Arcsec nearby").start();
     }
@@ -353,8 +399,10 @@ public final class ViewerActivity extends Activity {
         code.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         form.addView(address,fill());form.addView(code,fill());
         style.space(form,12);
-        form.addView(style.label("For nearby pairing, leave the code empty. To connect once without replacing a saved viewer, create an invitation on the PC for "+local.getText().toString().replace("This phone   ·   ","")+" and paste its code here.",14,DIM,false));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Connect by address").setView(form)
+        form.addView(style.label("Leave the code blank to pair nearby. For one-time access, enter the invitation code from the PC.",14,DIM,false));
+        if(local.length()>0){style.space(form,12);form.addView(style.label(local.getText().toString(),14,TEAL,true));}
+        ScrollView scroll=new ScrollView(this);scroll.addView(form);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Enter local address").setView(scroll)
             .setPositiveButton("Connect",null).setNegativeButton("Cancel",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String ip=address.getText().toString().trim(),token=code.getText().toString().trim();
@@ -418,12 +466,11 @@ public final class ViewerActivity extends Activity {
                     invitation!=null?"One-time invitation":pin==null?"Nearby pairing":"Saved connection");
             LinearLayout body=screen();brand(body);style.space(body,36);
             body.addView(style.label(name,25,INK,true));style.space(body,5);
-            body.addView(style.label(relay!=null?"Internet · iroh":host.getHostAddress(),15,DIM,false));
+            body.addView(style.label(relay!=null?"Internet":host.getHostAddress(),15,DIM,false));
             style.space(body,24);
             progress=style.label(retry?"Connection interrupted. Reconnecting…":"Connecting securely…",17,INK,true);body.addView(progress,fill());
             options=style.column();body.addView(options,fill());
             style.space(body,14);body.addView(style.button("Cancel",false,()->end(this,"Connection cancelled.")),fill());
-            style.space(body,8);body.addView(style.button("Copy logs",false,ViewerActivity.this::copyLogs),fill());
             thread.start();
         }
         boolean confirm(String digits) throws Exception {
