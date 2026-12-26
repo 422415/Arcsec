@@ -19,7 +19,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     private final Runnable lost;
     private final HorizontalScrollView controls;
     private final TextView metrics,detail,waiting,hint;
-    private final Button stats,keys;
+    private final Button stats,keys,logs;
     private final LinearLayout shortcuts;
     private final RemoteKeyboard keyboard;
     private final DesktopGesture touch;
@@ -115,9 +115,11 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         keys.setEnabled(false);
         row.addView(keys);s.space(row,5);
         row.addView(s.button("Fit",false,this::fit));s.space(row,5);
-        stats=s.button("Stats off",false,this::toggleStats);
+        stats=s.button("Show stats",false,this::toggleStats);
         row.addView(stats);s.space(row,5);
-        row.addView(s.button("Copy logs",false,copyLogs));s.space(row,5);
+        logs=s.button("Copy logs",false,copyLogs);
+        row.addView(logs);
+        ((LinearLayout.LayoutParams)logs.getLayoutParams()).setMarginEnd(s.dp(5));
         row.addView(s.button("Disconnect",true,leave));s.space(row,5);
         row.addView(s.button("Hide",false,hide));
         chrome.addView(controls,fill());s.space(chrome,6);
@@ -148,12 +150,13 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     }
     private void toggleStats(){
         showStats=!showStats;
-        stats.setText(showStats?"Stats on":"Stats off");
+        stats.setText(showStats?"Hide stats":"Show stats");
         setControls(true);
     }
     private void setControls(boolean visible){
         if(visible && controls.getVisibility()!=VISIBLE)controls.scrollTo(0,0);
         controls.setVisibility(visible?VISIBLE:GONE);
+        logs.setVisibility(showStats?VISIBLE:GONE);
         hint.setVisibility(visible?VISIBLE:GONE);
         shortcuts.setVisibility(!visible && permission!=0 && !keyboard.showing()?VISIBLE:GONE);
         detail.setVisibility(visible && showStats?VISIBLE:GONE);

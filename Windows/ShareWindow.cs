@@ -21,7 +21,7 @@ internal sealed partial class ShareWindow : Form
     {
         public override string ToString() => Label;
     }
-    private readonly CheckBox autoVideo = new() { Text = "Adjust quality automatically", AutoSize = true, Checked = true };
+    private readonly CheckBox autoVideo = new() { Text = "Adjust Windows quality automatically", AutoSize = true, Checked = true };
     private readonly CheckBox keepDisplayAwake = new() { Text = "Keep the shared display awake", AutoSize = true };
     private SharedDisplayPower? displayPower;
     private readonly ComboBox adapter = new() { DropDownStyle = ComboBoxStyle.DropDownList };
@@ -33,7 +33,7 @@ internal sealed partial class ShareWindow : Form
     private readonly Label viewStatus = LabelOf("", Muted);
     private readonly Button create = ButtonOf("Create invitation", primary: true);
     private readonly Button stop = ButtonOf("Stop sharing");
-    private readonly Button stopAndForget = ButtonOf("Stop and forget viewer");
+    private readonly Button stopAndForget = TextButton("Stop and forget viewer");
     private readonly Button allow = ButtonOf("Allow viewing", primary: true);
     private readonly Button decline = ButtonOf("Decline");
     private readonly Button copy = ButtonOf("Copy pairing code");
@@ -43,13 +43,13 @@ internal sealed partial class ShareWindow : Form
     private readonly Button pairViewer = ButtonOf("Pair by code");
     private readonly Button waitForViewer = ButtonOf("Start sharing", primary: true);
     private readonly Button startInternet = ButtonOf("Enable Internet");
-    private readonly Button inviteInternet = ButtonOf("Invite over Internet");
+    private readonly Button inviteInternet = TextButton("Invite over Internet");
     private readonly Button copyInternet = ButtonOf("Copy Internet setup code");
     private string? internetCode;
-    private readonly Button forgetViewer = ButtonOf("Forget PC");
+    private readonly Button forgetViewer = TextButton("Forget viewer");
     private readonly Button pairHost = ButtonOf("Pair by code");
     private readonly Button connectPaired = ButtonOf("Connect", primary: true);
-    private readonly Button forgetHost = ButtonOf("Forget PC");
+    private readonly Button forgetHost = TextButton("Forget PC");
     private readonly CheckBox autoAccess = new() { Text = "Automatically allow viewing", AutoSize = true };
     private readonly CheckBox autoControl = new() { Text = "Allow keyboard and mouse automatically", AutoSize = true, Enabled = false };
     private readonly CheckBox virtualScreen = new() {
@@ -62,9 +62,9 @@ internal sealed partial class ShareWindow : Form
     private readonly Button revokeControl = ButtonOf("Revoke control");
     private readonly Label hostVideoStatus = LabelOf(string.Empty, Muted);
     private readonly Label deliveryStatus = LabelOf(string.Empty, Muted);
-    private readonly CheckBox directVideo = new() { Text = "Direct GPU preview", AutoSize = true, Checked = true };
-    private readonly CheckBox lowLatencyPreview = new() { Text = "Low-latency preview", AutoSize = true };
-    private readonly CheckBox instantCursor = new() { Text = "Instant local cursor", AutoSize = true };
+    private readonly CheckBox directVideo = new() { Text = "Display video directly on the GPU", AutoSize = true, Checked = true };
+    private readonly CheckBox lowLatencyPreview = new() { Text = "Reduce display latency", AutoSize = true };
+    private readonly CheckBox instantCursor = new() { Text = "Show the local cursor immediately", AutoSize = true };
     private readonly Button fullView = ButtonOf("Full screen   F11");
     private readonly Label viewerVideoStatus = LabelOf(string.Empty, Muted);
     private readonly Label controlStatus = LabelOf(string.Empty, Muted);
@@ -325,7 +325,7 @@ internal sealed partial class ShareWindow : Form
         controlStatus.Text = "Control revoked. Screen sharing continues.";
     }
 
-    private const string ApplicationTitle = "Arcsec 0.69.0 preview";
+    private const string ApplicationTitle = "Arcsec";
 
     private void RefreshCaptureDisplays()
     {
@@ -445,7 +445,7 @@ internal sealed partial class ShareWindow : Form
             await using var relay = savedInternet || internetInvite ? new InternetRelay() : null;
             if (relay is not null)
             {
-                hostStatus.Text = "Starting Internet access through iroh…";
+                hostStatus.Text = "Starting Internet access…";
                 await relay.StartAsync(internetInvite ? RandomNumberGenerator.GetBytes(48) : PairedDevices.InternetSecret(paired!));
                 activity.Token.ThrowIfCancellationRequested();
                 if (savedInternet)
@@ -457,7 +457,7 @@ internal sealed partial class ShareWindow : Form
 
             if (network is not null)
             {
-                hostStatus.Text = $"On the other PC, open Connect and choose {Environment.MachineName}.";
+                hostStatus.Text = $"Select {Environment.MachineName} in Arcsec on your phone or PC.";
                 nearbyWait.Text = $"Visible for 2 minutes on {local}. You’ll confirm a number before sharing.";
                 nearbyWait.Visible = true;
                 AnswerDiscovery(network);
@@ -467,7 +467,7 @@ internal sealed partial class ShareWindow : Form
                 invitationCode.Text = internetInvite ? $"{relay!.Code}#{invitation.Code}" : invitation.Code;
                 invitationPanel.Visible = copy.Enabled = true;
                 hostStatus.Text = internetInvite
-                    ? "Copy and send this private invitation. On Android, choose Internet invitation.\nOne view only · Expires in 15 minutes"
+                    ? "Send this code privately. Choose Internet invitation on Android.\nView only · Expires in 15 minutes"
                     : $"Waiting for {remote} · Host address {local} · Invitation expires in 2 minutes";
             }
             using var captureDevice = new VideoDevice();
@@ -478,10 +478,10 @@ internal sealed partial class ShareWindow : Form
                 if (wait)
                 {
                     hostStatus.Text = savedInternet
-                        ? "Internet enabled · Choose Internet on your saved phone. Connect once on the LAN or copy the setup code below."
+                        ? $"Internet enabled · {SharedScreen}\nOn your phone, tap Internet under Saved PCs."
                         : restoreDelay.Enabled
                         ? $"Waiting for {remote} · Restoring displays in 10 s unless the viewer reconnects"
-                        : $"Ready for {remote}. Choose Connect on the saved device.\nStop sharing to change settings or enable Internet.";
+                        : $"Ready for {remote} on your local network · {SharedScreen}";
                 }
 
                 var input = new WindowsInput(selectedDisplay.Name);
@@ -868,7 +868,7 @@ internal sealed partial class ShareWindow : Form
             };
             var stage = ViewStage.Connecting;
             IPAddress? source = null;
-            viewStatus.Text = $"Connecting to {host}:{Session.Port}…";
+            viewStatus.Text = $"Connecting to {host}…";
             try
             {
                 await Task.Run(async () => {
@@ -1180,8 +1180,9 @@ internal sealed partial class ShareWindow : Form
         startInternet.Visible = hasViewer;
         startInternet.Text = PairedDevices.InternetEnabled ? "Disable Internet" : "Enable Internet";
         nearbyPanel.Visible = !hasHost;
-        hostHint.Text = hasViewer ? "Click Start sharing to accept requests from your saved device." :
-            "Check the same number on both PCs before sharing.";
+        hostHint.Text = hasViewer
+            ? PairedDevices.InternetEnabled ? "Available over the Internet and your local network when sharing." : "Available on your local network when sharing."
+            : "Pair a phone or PC nearby, or invite someone to view once.";
         UpdateDefaultAction();
         UpdateDiscovery();
     }
@@ -1192,7 +1193,7 @@ internal sealed partial class ShareWindow : Form
         {
             var peer = store.Read();
             status.Visible = peer is not null;
-            status.Text = peer is null ? string.Empty : $"Paired device · {peer.Address}";
+            status.Text = peer is null ? string.Empty : $"Saved device · {peer.Address}";
             pair.Visible = peer is null;
             use.Visible = forget.Visible = peer is not null;
             return peer is not null;

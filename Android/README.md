@@ -1,17 +1,19 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.59.0 viewer with the Windows 0.69.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.60.0 viewer with the Windows 0.70.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.59.0 over versions 0.1.1 through 0.58.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.60.0 over versions 0.1.1 through 0.59.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
-1. Extract the complete Windows ZIP and run **Arcsec.exe**. In **Share this PC**, select the display and choose **Compatible · 1080p at 60 fps**. Click **Start pairing**. If prompted, allow the app on private networks only.
-2. Install the viewer APK and open **Arcsec** on the phone. Join the same network as the PC and tap **Pair** beside its name. If it is missing, use **Enter address or invitation** with the PC's IPv4 address and leave the code empty. The host listens on TCP 49321. Discovery uses UDP 49321.
+If you already have saved PCs, tap **Add PC** to find the local address and Internet invitation options. Tap the gear on the home screen to open **Viewer settings**.
+
+1. Extract the complete Windows ZIP and run **Arcsec.exe**. In **Share this PC**, select the display, open **Video quality** and choose **Compatible · 1080p at 60 fps**. Click **Start pairing**. If prompted, allow the app on private networks only.
+2. Install the viewer APK and open **Arcsec** on the phone. Join the same network as the PC and tap **Pair** beside its name. If it is missing, use **Enter local address** with the PC's IPv4 address and leave the code empty. The host listens on TCP 49321. Discovery uses UDP 49321.
 3. Compare all eight digits. If they match, choose **Match and share** on the PC and **Match and connect** on the phone. Cancel if they differ. You need a way to see both screens for this step.
-4. Leave Arcsec running on the unlocked PC. Tap **Connect** under **Saved PCs** to return. If you clicked **Stop sharing**, click **Start sharing** on the host first. A changed LAN address may require pairing again for local use. Saved Internet access uses the PC identity across address changes.
+4. Leave Arcsec running on the unlocked PC. Tap **Local network** under **Saved PCs** to return. If you clicked **Stop sharing**, click **Start sharing** on the host first. A changed LAN address may require pairing again for local use. Saved Internet access uses the PC identity across address changes.
 
 Paired phones can [control the desktop](#while-watching) with touch, the on-screen keyboard or attached devices. Clear **Allow keyboard and mouse automatically** on the PC for view-only access. **Revoke control** stops input now and disables automatic control for future sessions. Clear **Automatically allow viewing** to require host approval each time. The host saves both choices. You can also turn off **Use touch, keyboard and mouse when allowed by the PC** on the phone.
 
@@ -29,15 +31,15 @@ For a **saved PC**, install both updates and enable Internet once on Windows. Ch
 
 For a **one-time view**, choose **Invite over Internet** on Windows and confirm the selected display. Send the invitation privately. Anyone with it can use **Internet invitation** on Android within 15 minutes for one view-only session. This does not save a PC.
 
-Under **Viewer settings**, **Prefer 120 Hz display** requests a compatible 120 Hz display mode during both LAN and Internet sessions. It can use more battery. Android chooses the active refresh rate. Check **Stats** for the rate reported during playback.
+Under **Viewer settings**, **Prefer 120 Hz display** requests a compatible 120 Hz display mode during both LAN and Internet sessions. It can use more battery. Android chooses the active refresh rate. Tap **Show stats** to check the rate reported during playback.
 
 iroh handles discovery and transport. The PC publishes its relay location. Relays can see network addresses, timing and traffic volume. The phone and PC verify each other’s saved certificates over TLS 1.3. Keep setup codes private. Streaming can use several gigabytes of mobile data per hour.
 
-For a weak mobile signal, leave **Adjust quality automatically** on at the PC. Under sustained congestion the PC reduces bitrate first. The PC keeps 1080p when recent full-size motion and recovery packets fit within 2 Mb/s on direct UDP. Otherwise it tries a lower bitrate at full size before switching to 720p if congestion continues. The bitrate can fall to 1 Mb/s before the PC reduces frame rate. Direct HEVC at 50 fps or higher tries a bitrate below 1.5 Mb/s before a resize. It can restore the original size after four stable windows at 2 Mb/s once the frame rate recovers. Compatible Android HEVC decoders stay open through size changes. Text may look softer during the switch to 720p. For 1080p60 choose the 60 fps GPU profile. The host sends fewer pictures while the desktop is still.
+For a weak mobile signal, leave automatic quality on under **Video quality** on the PC. Under sustained congestion the PC reduces bitrate first. The PC keeps 1080p when recent full-size motion and recovery packets fit within 2 Mb/s on direct UDP. Otherwise it tries a lower bitrate at full size before switching to 720p if congestion continues. The bitrate can fall to 1 Mb/s before the PC reduces frame rate. Direct HEVC at 50 fps or higher tries a bitrate below 1.5 Mb/s before a resize. It can restore the original size after four stable windows at 2 Mb/s once the frame rate recovers. Compatible Android HEVC decoders stay open through size changes. Text may look softer during the switch to 720p. For 1080p60 choose the 60 fps GPU profile. The host sends fewer pictures while the desktop is still.
 
 If the first UDP check fails, the phone retries while video plays through the relay. With HEVC enabled, the phone starts looking for a new route while waiting for the first relay picture. It negotiates the same timing and recovery features for either starting route. If fresh fragments of the expected picture arrive during recovery, the phone gives them up to 180 ms to finish within the existing 800 ms limit. After a direct stream drops to the relay, the phone tests that path again. Two successful checks allow direct video to resume. **Copy logs** shows the picture where each switch occurred. If Internet playback from a saved PC times out or the socket connection breaks, the app tries one fresh connection while open. Cancel or leave the app to stop it.
 
-**Try direct encrypted video** is on by default. Use Windows 0.12.0 or newer for this option. For an older PC, clear the checkbox. Both devices check their public addresses using [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) and share their public and local addresses with each other over the paired connection. If the UDP checks succeed, video travels directly. Control stays on the encrypted relay. If UDP is blocked or stops working, the app uses the relay for video too.
+Open **Connection options** in the Internet dialog to adjust direct video and packet recovery. **Try direct encrypted video** is on by default. Use Windows 0.12.0 or newer for this option. For an older PC, clear the checkbox. Both devices check their public addresses using [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) and share their public and local addresses with each other over the paired connection. If the UDP checks succeed, video travels directly. Control stays on the encrypted relay. If UDP is blocked or stops working, the app uses the relay for video too.
 
 **Recover lost video packets** lets the phone rebuild one missing fragment per group without a round trip. Windows protects startup, keyframes and large pictures. On a struggling connection at up to 5 Mb/s it also prioritizes small pictures with two to five fragments. At 3 Mb/s or higher, Windows 0.35.0 also uses available parity credit for HEVC pictures with six to twelve fragments. Clear the option to save mobile data. The phone acknowledges complete pictures immediately and repeats the latest acknowledgment during short pauses. During motion at 50 fps or higher with a measured round trip of at most 80 ms, the first repeat can go out after 40 ms of silence. A pause of 50 ms between fragments can also trigger a repeat. Only decoder feedback can refresh existing control permission.
 
@@ -69,7 +71,7 @@ On supported phones, **Kernel timestamps** counts UDP datagrams with a receive t
 
 Pinch to zoom up to 6×. Drag with one finger to pan the enlarged picture. Choose **Fit** to see the whole desktop again. In view-only sessions, including one-time invitations, tap the picture to show the toolbar. Zoom and pan stay on your phone.
 
-The toolbar and stats start hidden. When the paired PC allows control, tap the keyboard icon to type or **⋯** to open the toolbar. Hold **⋯** to move both buttons to the opposite edge. Tap **Stats off** in the toolbar to show live stats.
+The toolbar and stats start hidden. When the paired PC allows control, tap the keyboard icon to type or **⋯** to open the toolbar. Hold **⋯** to move both buttons to the opposite edge. Tap **Show stats** for live statistics.
 
 | Action | Gesture |
 | --- | --- |
@@ -86,9 +88,9 @@ With control enabled, the viewer briefly checks the Windows caret position after
 
 Swipe the keyboard row sideways for arrows, editing keys, **PgUp**, **PgDn** and **F1–F11**. The phone keyboard’s Backspace deletes to the left of the caret. **Del** on the shortcut row deletes to the right. Typing uses a US PC layout. On an attached keyboard, **F12** releases held buttons and keys. The dot follows the PC cursor. Leaving Arcsec closes the session.
 
-To give the phone a separate target, stop sharing on Windows and choose **Share this PC → Android quality**. Choose **Same as Windows** to follow the Windows profile, or select a resolution and frame rate and set **Adjust Android quality automatically** independently. Start sharing and reconnect. Windows remembers the phone settings. Targets are upper limits. Arcsec never enlarges a smaller desktop to make a 4K stream. If the phone can decode 4K at 60 fps but only 1440p at 120 fps, choose 1440p for the higher frame rate.
+To give the phone a separate target, stop sharing on Windows and choose **Share this PC → Video quality → Android quality**. Choose **Same as Windows** to follow the Windows profile, or select a resolution and frame rate and set **Adjust Android quality automatically** independently. Start sharing and reconnect. Windows remembers the phone settings. Targets are upper limits. Arcsec never enlarges a smaller desktop to make a 4K stream. If the phone can decode 4K at 60 fps but only 1440p at 120 fps, choose 1440p for the higher frame rate.
 
-**Prefer HEVC** is on by default for new installs. Turn it on for 1440p and 4K. H.264 and older hosts are limited to 1080p. Reconnect after changing the setting. Check **Stats** for the actual decoder. Automatic quality keeps HEVC across network interruptions. If the HEVC encoder fails, Windows can switch to H.264. Windows can also fall back to JPEG if hardware encoding fails. If HEVC fails on your phone, clear the preference. Video uses MediaCodec directly on a SurfaceView.
+**Prefer HEVC** is on by default for new installs. Turn it on for 1440p and 4K. H.264 and older hosts are limited to 1080p. Reconnect after changing the setting. Tap **Show stats** to check the actual decoder. Automatic quality keeps HEVC across network interruptions. If the HEVC encoder fails, Windows can switch to H.264. Windows can also fall back to JPEG if hardware encoding fails. If HEVC fails on your phone, clear the preference. Video uses MediaCodec directly on a SurfaceView.
 
 The overlay shows stream dimensions, submitted fps, MediaCodec Surface callbacks per second and the display rate in Hz. Callbacks can arrive late or in batches. The p95 covers the time from receipt of a complete compressed picture on the phone through decoder queueing and submission to the display. It excludes PC capture, encoding, network transit and screen scanout. Repeated source images can count as separate submissions. The bitrate is compressed video payload. Skips count decoded pictures withheld from presentation in that interval.
 
@@ -96,7 +98,7 @@ To share a screenshot of the desktop or Stats, enable **Allow screenshots and sc
 
 ## Copying a log
 
-Choose **Copy logs** on the viewer toolbar, on the connection screen or after a disconnect. Paste the text into your chat. Copy before trying another connection. Only the latest attempt is kept in memory, and closing the app process clears it.
+During a session, choose **Show stats** and then **Copy logs** on the toolbar. After a disconnect or failed attempt, use **Viewer settings → Copy last session logs**. Copy before trying another connection. Only the latest attempt is kept in memory, and closing the app process clears it.
 
 The report includes the app version, phone model, Android version, connection steps, error types, decoder, totals and up to 30 recent timing intervals. Each row shows the elapsed time at the end of the interval, submitted fps, payload bitrate, viewer p50/p95/p99, longest receive and submit gaps, and skipped pictures. With the 0.9.0 host, the longest receive gap in each interval is paired with that frame’s host send interval, capture and encoding times, previous socket write, frame limit, target bitrate, pending frames and prior receipt delay. A zero can mean a measurement was unavailable. Addresses, PC names, pairing numbers, invitation codes, input and desktop content are excluded. The app never uploads the report.
 

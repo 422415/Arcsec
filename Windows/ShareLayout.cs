@@ -4,12 +4,12 @@ namespace Arcsec;
 
 internal sealed partial class ShareWindow
 {
-    private static readonly Color Ink = Color.FromArgb(21, 34, 52);
+    private static readonly Color Ink = Color.FromArgb(15, 29, 43);
     private static readonly Color Muted = Color.FromArgb(77, 96, 119);
     private static readonly Color Accent = Color.FromArgb(0, 106, 92);
-    private static readonly Color Paper = Color.FromArgb(244, 247, 250);
+    private static readonly Color Paper = Color.FromArgb(243, 247, 250);
     private static readonly Color Border = Color.FromArgb(211, 221, 230);
-    private static readonly Color Mint = Color.FromArgb(126, 236, 206);
+    private static readonly Color Mint = Color.FromArgb(102, 227, 205);
     private const int RailWidth = 207;
     private readonly TableLayoutPanel rail = Stack();
     private readonly Button shareNav = new NavigationButton("Share this PC", false);
@@ -28,6 +28,7 @@ internal sealed partial class ShareWindow
         Font = new Font("Segoe UI", 10F);
         ForeColor = Ink;
         BackColor = Paper;
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? Icon;
         ClientSize = new Size(932, 620);
         MinimumSize = new Size(780, 528);
         StartPosition = FormStartPosition.CenterScreen;
@@ -40,21 +41,12 @@ internal sealed partial class ShareWindow
         var brand = LabelOf("Arcsec", Color.White);
         brand.Font = new Font("Segoe UI", 17, FontStyle.Bold);
         brand.Margin = new Padding(7, 1, 0, 0);
-        var mark = new Panel { Width = 36, Height = 36, Margin = Padding.Empty };
-        mark.Paint += (_, e) => {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.ScaleTransform(mark.Width / 36f, mark.Height / 36f);
-            using var pen = new Pen(Mint, 2.8F) { LineJoin = LineJoin.Round };
-            g.DrawRectangle(pen, 2, 5, 23, 17);
-            using var background = new SolidBrush(Ink);
-            g.FillRectangle(background, 11, 13, 22, 17);
-            g.DrawRectangle(pen, 11, 13, 22, 17);
-            g.DrawLine(pen, 17, 25, 26, 25);
-        };
+        var mark = new Panel { Width = 38, Height = 38, Margin = Padding.Empty };
+        mark.Paint += (_, e) => e.Graphics.DrawIcon(Icon!, mark.ClientRectangle);
         var logo = Row(mark, brand);
         logo.Margin = new Padding(5, 1, 0, 39);
-        var address = LabelOf("", Color.FromArgb(163, 183, 203));
+        var muted = Color.FromArgb(163, 183, 203);
+        var address = LabelOf("", muted);
         var pc = LabelOf(Environment.MachineName, Color.White);
         pc.Font = new Font(Font, FontStyle.Bold);
         var device = LabelOf("THIS PC", Mint);
@@ -63,7 +55,10 @@ internal sealed partial class ShareWindow
         AddRows(rail, logo, shareNav, connectNav);
         rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         rail.RowCount++;
-        var identity = Stack(device, pc, address);
+        var version = LabelOf("Arcsec " + Application.ProductVersion.Split('+')[0], muted);
+        version.Font = new Font("Segoe UI", 9F);
+        version.Margin = new Padding(2, 18, 0, 0);
+        var identity = Stack(device, pc, address, version);
         identity.Padding = new Padding(10, 0, 0, 0);
         AddRows(rail, identity);
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, rail.Width));
@@ -103,7 +98,7 @@ internal sealed partial class ShareWindow
         var page = Page("Share this PC");
         var refresh = TextButton("Refresh addresses");
         refresh.Click += (_, _) => RefreshAdapters();
-        var advanced = Stack(Field("Network address", adapter, 215), refresh, autoVideo, keepDisplayAwake);
+        var network = Stack(Field("Network address", adapter, 215), refresh);
         video.FormattingEnabled = true;
         video.Format += (_, e) => {
             if (e.ListItem is not VideoProfile profile || !profile.UseGpu) return;
@@ -112,15 +107,33 @@ internal sealed partial class ShareWindow
             string resolution = profile.Height == 2160 ? "4K" : $"{profile.Height}p";
             e.Value = $"{kind}   ·   {resolution} at {profile.FramesPerSecond} fps";
         };
-        var quality = Field("Windows quality", video, 350);
-        var phoneQuality = Field("Android quality", androidVideo, 350);
+        var quality = Stack(Field("Windows quality", video, 350), autoVideo,
+            Field("Android quality", androidVideo, 350), androidAuto);
+        var summary = LabelOf("", Muted);
+        void ShowQuality()
+        {
+            static string Target(VideoProfile profile) =>
+                $"{(profile.Height == 2160 ? "4K" : profile.Height + "p")} · {profile.FramesPerSecond} fps";
+            var desktop = (VideoProfile)video.SelectedItem!;
+            summary.Text = androidVideo.SelectedItem is VideoProfile phone
+                ? $"Windows  {Target(desktop)}      Android  {Target(phone)}"
+                : $"Windows and Android  {Target(desktop)}";
+        }
+        video.SelectedIndexChanged += (_, _) => ShowQuality();
+        androidVideo.SelectedIndexChanged += (_, _) => ShowQuality();
+        ShowQuality();
         var display = Field("Screen to share", captureDisplay, 350);
         var choices = Stack();
-        FillCard(choices, display, quality, phoneQuality, androidAuto, Disclosure("More settings", advanced), advanced, Rule(),
-            pairedViewerStatus, hostHint, Row(startNearby, waitForViewer, forgetViewer), startInternet, inviteInternet);
-        FillCard(hostManual, LabelOf("For one-time access, older versions or Linux, use a private invitation.", Muted),
-            Field("Other PC’s IPv4 address", viewerIp, 265), Row(create, pairViewer));
-        AddRows(hostSetup, choices, Disclosure("Use an invitation code", hostManual), hostManual);
+        pairedViewerStatus.Font = pairedHostStatus.Font = new Font(Font, FontStyle.Bold);
+        pairedViewerStatus.ForeColor = pairedHostStatus.ForeColor = Ink;
+        FillCard(choices, display, keepDisplayAwake, Rule(), pairedViewerStatus, hostHint,
+            Row(startNearby, waitForViewer, startInternet, forgetViewer));
+        var preferences = Stack();
+        FillCard(preferences, Disclosure("Video quality", quality), summary, quality, Rule(),
+            Disclosure("Network settings", network), network);
+        FillCard(hostManual, LabelOf("Create a private invitation for a device on your network.", Muted),
+            Field("Viewer’s IPv4 address", viewerIp, 265), Row(create, pairViewer));
+        AddRows(hostSetup, choices, Row(inviteInternet, Disclosure("Use an invitation code", hostManual)), hostManual, preferences);
 
         BuildComparison(true);
         AddRows(invitationPanel, Field("Invitation code", invitationCode, 330), Row(copy), copyStatus);
@@ -129,15 +142,23 @@ internal sealed partial class ShareWindow
         var virtualHint = LabelOf("Other screens return 10 seconds after disconnect.", Muted);
         virtualScreen.VisibleChanged += (_, _) => virtualHint.Visible = virtualScreen.Visible;
         virtualHint.Visible = false;
-        FillCard(hostSession, nearbyWait, invitationPanel, copyInternet, viewingApproval, hostCompare,
-            autoAccess, autoControl, virtualScreen, virtualHint, controlPanel,
-            hostVideoStatus, deliveryStatus, Row(stop, stopAndForget));
+        var details = Stack(hostVideoStatus, deliveryStatus);
+        var showDetails = Disclosure("Connection details", details);
+        showDetails.Visible = false;
+        controlPanel.VisibleChanged += (_, _) => showDetails.Visible = controlPanel.Visible;
+        var permissions = Heading("Saved viewer access");
+        autoAccess.VisibleChanged += (_, _) => permissions.Visible = autoAccess.Visible;
+        permissions.Visible = false;
+        FillCard(hostSession, nearbyWait, invitationPanel, viewingApproval, hostCompare,
+            permissions, autoAccess, autoControl, virtualScreen, virtualHint, Row(copyInternet), controlPanel,
+            showDetails, details, Rule(), Row(stop, stopAndForget));
         stop.ForeColor = Color.FromArgb(169, 49, 60);
 
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-        scroll.Controls.Add(Stack(Title("Share this PC"),
-            Intro("You choose who can see your screen and who can control it."),
-            hostStatus, hostSetup, hostSession));
+        var intro = Intro("Manage who can view and control your desktop.");
+        hostSession.VisibleChanged += (_, _) => intro.Visible = !hostSession.Visible;
+        hostStatus.ForeColor = Ink;
+        scroll.Controls.Add(Stack(Title("Share this PC"), intro, hostStatus, hostSetup, hostSession));
         page.Controls.Add(scroll);
         return page;
     }
@@ -145,35 +166,42 @@ internal sealed partial class ShareWindow
     private TabPage BuildViewer()
     {
         var page = Page("Connect");
-        AddRows(viewerWelcome, Title("Connect to a PC"), Intro("Open Arcsec on the PC you want to use."));
+        AddRows(viewerWelcome, Title("Connect to a PC"), Intro("View and control another computer on your local network."));
         var preferred = Stack();
         AddRows(nearbyPanel, Heading("Nearby PCs"),
-            LabelOf("On the other PC, choose Share this PC and click Start pairing.", Muted),
+            LabelOf("On the other PC, choose Share this PC, then Start pairing.", Muted),
             Field("Choose a PC or enter its IP address", computers, 350), searchStatus, Row(joinNearby));
-        var savedHelp = LabelOf("Leave Arcsec open on the saved PC and connect here.", Muted);
+        var savedHelp = LabelOf("Keep Arcsec open and sharing on the saved PC.", Muted);
         pairedHostStatus.VisibleChanged += (_, _) => savedHelp.Visible = pairedHostStatus.Visible;
         savedHelp.Visible = false;
         FillCard(preferred, nearbyPanel, pairedHostStatus, savedHelp, Row(connectPaired, forgetHost));
         FillCard(viewerManual, Field("Sharing PC’s IPv4 address", hostIp, 250),
             Field("Invitation code", receivedCode, 350), Row(connect, pairHost));
         var advanced = Stack(directVideo, lowLatencyPreview, instantCursor);
-        AddRows(viewerSetup, preferred, Disclosure("Use an invitation code", viewerManual), viewerManual,
-            Disclosure("Display settings", advanced), advanced);
+        var preferences = Stack();
+        FillCard(preferences, Disclosure("Display settings", advanced), advanced);
+        AddRows(viewerSetup, preferred, Disclosure("Use an invitation code", viewerManual), viewerManual, preferences);
         computers.TextChanged += (_, _) => joinNearby.Enabled = computers.Text.Trim().Length > 0;
         joinNearby.Enabled = false;
         BuildComparison(false);
 
-        var statusBar = new TableLayoutPanel { AutoSize = true, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
+        var statusBar = new TableLayoutPanel { AutoSize = true, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
         statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var details = Stack(viewerVideoStatus);
+        var showDetails = Disclosure("Details", details);
+        showDetails.Visible = false;
+        viewerVideoStatus.TextChanged += (_, _) => showDetails.Visible = viewerVideoStatus.Text.Length > 0;
         viewStatus.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         statusBar.Controls.Add(viewStatus, 0, 0);
-        statusBar.Controls.Add(fullView, 1, 0);
-        statusBar.Controls.Add(disconnect, 2, 0);
+        statusBar.Controls.Add(showDetails, 1, 0);
+        statusBar.Controls.Add(fullView, 2, 0);
+        statusBar.Controls.Add(disconnect, 3, 0);
 
         viewerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        AddRows(viewerLayout, viewerWelcome, statusBar, viewerSetup, viewerCompare, viewerVideoStatus);
+        AddRows(viewerLayout, viewerWelcome, statusBar, viewerSetup, viewerCompare, details);
         viewerLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         viewerLayout.Controls.Add(preview, 0, viewerLayout.RowCount++);
         viewerScroll.Controls.Add(viewerLayout);
@@ -185,11 +213,12 @@ internal sealed partial class ShareWindow
 
     private Button Disclosure(string text, Control content)
     {
-        var button = TextButton("＋   " + text);
+        var button = TextButton("▸   " + text);
+        button.AccessibleName = text;
         content.Visible = false;
         button.Click += (_, _) => {
             content.Visible = !content.Visible;
-            button.Text = (content.Visible ? "−   " : "＋   ") + text;
+            button.Text = (content.Visible ? "▾   " : "▸   ") + text;
             UpdateDefaultAction();
             if (content.Visible)
                 for (var parent = content.Parent; parent is not null; parent = parent.Parent)
@@ -206,6 +235,8 @@ internal sealed partial class ShareWindow
     {
         var button = new Button {
             Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat, ForeColor = Accent,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(0, 39),
+            Font = new Font("Segoe UI Semibold", 10F), Padding = new Padding(1, 0, 5, 0),
             TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 3, 0, 3), Cursor = Cursors.Hand
         };
         button.FlatAppearance.BorderSize = 0;
@@ -218,6 +249,18 @@ internal sealed partial class ShareWindow
     private static void FillCard(TableLayoutPanel panel, params Control[] controls)
     {
         panel.BackColor = Color.White;
+        panel.Paint += (_, e) => {
+            var bounds = new RectangleF(.5f, .5f, panel.Width - 1, panel.Height - 1);
+            if (bounds.Width <= 0 || bounds.Height <= 0) return;
+            float radius = 16 * panel.DeviceDpi / 96f;
+            var corners = new SizeF(radius, radius);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var background = new SolidBrush(Paper);
+            using var border = new Pen(Border);
+            e.Graphics.FillRectangle(background, panel.ClientRectangle);
+            e.Graphics.FillRoundedRectangle(Brushes.White, bounds, corners);
+            e.Graphics.DrawRoundedRectangle(border, bounds, corners);
+        };
         panel.Padding = new Padding(20, 14, 20, 14);
         panel.Margin = new Padding(0, 12, 0, 6);
         AddRows(panel, controls);

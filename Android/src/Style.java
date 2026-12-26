@@ -35,8 +35,39 @@ final class Style {
         d.setColor(color);d.setCornerRadius(dp(radius));
         return d;
     }
+    LinearLayout card(){
+        LinearLayout panel=column();
+        panel.setBackground(box(PANEL,18));
+        int p=dp(16);
+        panel.setPadding(p,p,p,p);
+        return panel;
+    }
+    void divider(LinearLayout panel){
+        View line=new View(ctx);
+        line.setBackgroundColor(0xff293b4a);
+        panel.addView(line,-1,dp(1));
+    }
+    void action(LinearLayout panel,int icon,String title,String subtitle,Runnable open){
+        LinearLayout line=row();
+        line.setBackground(ripple(PANEL,10));
+        line.setPadding(dp(2),dp(12),dp(2),dp(12));
+        ImageView symbol=new ImageView(ctx);
+        symbol.setImageResource(icon);
+        line.addView(symbol,dp(24),dp(24));
+        space(line,14);
+        LinearLayout text=column();
+        text.addView(label(title,16,INK,true));
+        text.addView(label(subtitle,13,DIM,false));
+        line.addView(text,flex());
+        space(line,8);
+        ImageView arrow=new ImageView(ctx);
+        arrow.setImageResource(R.drawable.chevron);
+        line.addView(arrow,dp(18),dp(18));
+        line.setOnClickListener(v->open.run());
+        panel.addView(line,fill());
+    }
     RippleDrawable ripple(int color,int radius){
-        return new RippleDrawable(ColorStateList.valueOf(0x35bdfdf8),box(color,radius),null);
+        return new RippleDrawable(ColorStateList.valueOf(0x35bdfdf8),box(color,radius),color==0?box(INK,radius):null);
     }
     Button button(String text,boolean primary,Runnable action){
         Button b=new Button(ctx);
@@ -44,7 +75,7 @@ final class Style {
         b.setStateListAnimator(null);b.setLetterSpacing(0);
         b.setMinHeight(dp(48));b.setMinWidth(0);b.setMinimumWidth(0);
         b.setTextColor(primary?BG:INK);
-        b.setBackground(ripple(primary?TEAL:SOFT,14));
+        b.setBackground(ripple(primary?TEAL:SOFT,12));
         b.setPadding(dp(15),dp(9),dp(15),dp(9));
         b.setOnClickListener(v->action.run());
         return b;

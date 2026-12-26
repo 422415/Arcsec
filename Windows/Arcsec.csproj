@@ -11,7 +11,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Arcsec</AssemblyName>
-    <Version>0.69.0</Version>
+    <Version>0.70.0</Version>
+    <ApplicationIcon>Arcsec.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <!-- Managed UI Automation for fields without a Win32 caret. -->
