@@ -368,8 +368,11 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
 
     private bool CanRetryAt60 => !sentGpuFrame && encoderRate > VideoProfile.StandardGpuFrameRate;
 
+    public bool SkippedIdle { get; private set; }
+
     public VideoFrame? Capture()
     {
+        SkippedIdle = false;
         // On a LAN the first capture can precede the viewer's codec selection.
         // Switch sources only on the capture thread, never on the input reader.
         if (!android && Volatile.Read(ref pendingAndroid) is { } phone)
@@ -481,17 +484,20 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
             if (!scroll)
             {
                 int budget = Math.Min(22, 2000 / (3 * FrameRate()));
-                NativeVideo.Check(NativeVideo.LanEncodeFrameWithBudget(encoder, compressed!, compressed!.Length, budget,
-                    out length, out separatePointer));
+                int result = NativeVideo.LanEncodeFrameWithBudget(encoder, compressed!, compressed!.Length, budget,
+                    out length, out separatePointer);
+                NativeVideo.Check(result);
                 // The first desktop capture at the new size can consume the
                 // entire poll budget. Give its keyframe one more short poll
                 // before returning the unused slot to the ACK gate.
                 if (resizing && length == 0)
                 {
                     stop.ThrowIfCancellationRequested();
-                    NativeVideo.Check(NativeVideo.LanEncodeFrameWithBudget(encoder, compressed!, compressed!.Length, budget,
-                        out length, out separatePointer));
+                    result = NativeVideo.LanEncodeFrameWithBudget(encoder, compressed!, compressed!.Length, budget,
+                        out length, out separatePointer);
+                    NativeVideo.Check(result);
                 }
+                SkippedIdle = result == 2; // LanEncodeFrameWithBudget suppressed a desktop repeat.
             }
             if (length > 0)
             {

@@ -613,7 +613,7 @@ final class DirectVideo implements Closeable {
         if(n<=HEADER+TAG || n>PACKET)return 0;
         ByteBuffer b=ByteBuffer.wrap(buffer);
         int id=b.getInt(), size=b.getInt(), i=b.getInt();
-        if(size<13 || size>LanSession.MAX_FRAME+48)return 0;
+        if(size<13 || size>LanSession.MAX_FRAME+49)return 0;
         int count=(size+PAYLOAD-1)/PAYLOAD, stripes=(count+STRIPE_SIZE-1)/STRIPE_SIZE;
         boolean fec=i<0;
         if(fec ? count<2 || ~i>=stripes || n!=PACKET :
@@ -989,6 +989,7 @@ final class DirectVideo implements Closeable {
             }
             if(picture!=null && picture.complete!=0)return complete(next,picture);
             long wake=deadline,headAdvance=0;
+            boolean confirmedIdle=false;
             if(fastRepair){
                 // Advance past an unrecoverable reference only when a complete
                 // authenticated IDR carries its own decoder configuration.
@@ -1015,10 +1016,11 @@ final class DirectVideo implements Closeable {
                     copyWins++;
                     return copy;
                 }
-                // A local desktop can stop moving after any frame. Give the
-                // 180 ms idle refresh a scheduling margin. A fragment or a
-                // later picture proves activity and still gets normal repair.
-                boolean idle=session.tryLanVideo && newest<next && waiting<200_000_000L;
+                // A matching host pulse buys at most one 180 ms refresh plus
+                // jitter. Any fragment or successor resumes normal repair.
+                confirmedIdle=newest<next && waiting<210_000_000L &&
+                        probes!=null && probes.idleAfter(next-1,now);
+                boolean idle=confirmedIdle || (session.tryLanVideo && newest<next && waiting<200_000_000L);
                 // A lone unfinished head can be stranded by a route outage.
                 // Later pictures still take the ordered repair path.
                 if(!idle && next>1 && moving && hevc &&
@@ -1179,7 +1181,7 @@ final class DirectVideo implements Closeable {
             // A half-received picture can stall with the same lost ACK as
             // an empty window. Wait for a quiet gap between fragments and
             // repeat only the last authenticated cumulative receipt.
-            if(lastArrival!=null && repeated<repeatLimit && (pending.isEmpty() || fastFeedback)){
+            if(!confirmedIdle && lastArrival!=null && repeated<repeatLimit && (pending.isEmpty() || fastFeedback)){
                 long due=pending.isEmpty()?repeatAt:Math.max(repeatAt,waitingSince+50_000_000L);
                 if(now>=due){
                     sendArrival();

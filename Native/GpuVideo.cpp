@@ -1609,6 +1609,9 @@ extern "C" __declspec(dllexport) HRESULT __cdecl LanEncodeFrameWithBudget(
         }
         const auto left = std::chrono::duration_cast<std::chrono::microseconds>(
             deadline - std::chrono::steady_clock::now()).count();
+        // Distinguish a deliberately suppressed repeat from a late encoder.
+        // An outstanding input can still produce a changed picture.
+        if (codec->skippedIdle && !codec->graphicsInputsInFlight) return 2;
         if (left <= 0 || codec->skippedIdle) return S_FALSE;
         codec->WaitForEncoder(static_cast<DWORD>(std::min<int64_t>(left, 1000)));
     }

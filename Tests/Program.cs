@@ -1957,7 +1957,8 @@ listener = new TcpListener(local, Session.Port);
 listener.Start();
 try
 {
-    var phoneGrant = new InputGrant(_ => { }, () => { });
+    int wheelEvents = 0;
+    var phoneGrant = new InputGrant(input => { if (input.Kind == InputKind.Wheel) wheelEvents++; }, () => { });
     var androidSizes = new List<(int, int, int, int)>();
     var server = Session.ShareAsync(listener, local, legacyInvitation, (_, _) => Task.FromResult(true),
         () => new VideoFrame(FrameCodec.Jpeg, frame, pointer), legacyStop.Token, grant: phoneGrant,
@@ -1995,6 +1996,22 @@ try
         await tls.WriteAsync(preference, legacyStop.Token);
         new RemoteInput(InputKind.PointerOverlay).Write(preference, 0);
         await tls.WriteAsync(preference, legacyStop.Token);
+        // Replay one second of 120 Hz relay traffic as a single TLS burst.
+        // Reuse the first frame so no receipt acknowledges an unsent picture.
+        using var burst = new MemoryStream();
+        for (int i = 0; i < 120; i++)
+        {
+            new RemoteInput(InputKind.VideoArrived, 0, 1).Write(preference, 0);
+            burst.Write(preference);
+            if (i % 3 == 0)
+            {
+                RemoteInput.VideoReceipt(1).Write(preference, 0);
+                burst.Write(preference);
+            }
+            new RemoteInput(InputKind.Wheel, 30).Write(preference, phoneGrant.Permission);
+            burst.Write(preference);
+        }
+        await tls.WriteAsync(burst.ToArray(), legacyStop.Token);
         new RemoteInput(InputKind.TrackCaret, 1).Write(preference, 0);
         await tls.WriteAsync(preference, legacyStop.Token);
         var header = new byte[12];
@@ -2029,6 +2046,7 @@ try
         await ObserveStopAsync(server);
     }
     Check(androidSizes.SequenceEqual([(2160, 1440, 720, 120)]), "Android sends a separate target and decoder limits once per connection");
+    Check(wheelEvents == 120, "Relay arrivals do not starve 120 Hz wheel input");
     Console.WriteLine("PASS viewers without cursor capability keep the original frame format");
 }
 finally { listener.Stop(); }

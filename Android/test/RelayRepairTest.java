@@ -207,12 +207,12 @@ public final class RelayRepairTest {
             if(codec<26 || sent[codec-26]!=43 || ByteBuffer.wrap(sent).getInt(codec-25)!=((1440<<16)|120))
                 throw new AssertionError("Missing Internet quality request before decoder limits");
             if(sent[sent.length-13+8]!=33)throw new AssertionError("Delayed UDP retry until first picture");
-            byte[] record=ByteBuffer.allocate(41).putInt(0x17000001).putLong(0)
-                .put(20,(byte)(128+30)).put(40,(byte)1).array();
+            byte[] record=ByteBuffer.allocate(42).putInt(0x37000001).putLong(0)
+                .put(20,(byte)(128+30)).put(40,(byte)167).put(41,(byte)1).array();
             set(session,"in",new DataInputStream(new ByteArrayInputStream(record)));
             var p=new LanSession.Picture();
             session.read(p);
-            if(p.udp || !p.hevc || p.fps!=30 || !session.log.report().contains("Inactive probes TLS / UDP"))
+            if(p.udp || !p.hevc || p.fps!=30 || p.data[0]!=1 || !session.log.report().contains("Inactive probes TLS / UDP"))
                 throw new AssertionError("Missing relay-first HEVC timing");
         }
     }
@@ -593,7 +593,8 @@ public final class RelayRepairTest {
             });
             var p=new LanSession.Picture();
             set(session,"samplePaths",true);
-            out.writeInt(0);out.writeInt(-4);out.writeInt(50);out.flush();
+            // A single idle pulse must expire if the host goes silent.
+            out.writeInt(0);out.writeInt(-5);out.writeInt(50);out.writeInt(1);out.flush();
             session.read(p);
             if(!p.udp || p.id!=2 || p.data[0]!=2)throw new AssertionError("Lost in-flight UDP");
             out.writeInt(2);out.writeInt(13);out.write(record);
@@ -655,6 +656,29 @@ public final class RelayRepairTest {
         }
     }
 
+    private static void desktopActivity(){
+        long ms=1_000_000L,t=System.nanoTime();
+        var d=new Diagnostics();
+        d.relayPulse(100,t,7);
+        if(!d.idleAfter(7,t+30*ms) || d.idleAfter(8,t+30*ms) || d.idleAfter(7,t+100*ms))
+            throw new AssertionError("Idle hint must match the previous picture and expire");
+        d.relayPulse(150,t+50*ms);
+        if(d.idleAfter(7,t+51*ms))throw new AssertionError("Active pulse did not clear idle hint");
+        byte[] timing=ByteBuffer.allocate(12).putShort(4,(short)1800).put(8,(byte)100).array();
+        for(int offset:new int[]{0,10,190,200,480,490}){
+            long now=t+offset*ms;
+            d.activity(now,offset==190 || offset==480?170:0,timing);
+            d.received(now,timing,null,false);
+            d.rendered(now/1000,now+ms,10*ms);
+            if(offset==200 && !d.motionStats().contains("100.00 fps"))
+                throw new AssertionError("Idle refresh affected active fps");
+        }
+        String report=d.report();
+        if(!report.contains("gaps >=50 / >=100 ms 2 / 2, max 280.0") ||
+                !report.contains("motion gaps >=50 / >=100 ms 1 / 1, max 100.0"))
+            throw new AssertionError("Late idle refresh hid a real stall: "+report);
+    }
+
     private static void activeRoute(boolean singleHole) throws Exception {
         var local=InetAddress.getLoopbackAddress();
         try(var session=new LanSession();var host=new DatagramSocket(0,local);var udp=new DatagramSocket(0,local)){
@@ -665,7 +689,11 @@ public final class RelayRepairTest {
             path.fastRepair=true;
             set(session,"backupDelay",800_000_000L);
             set(session,"nextBackupProbe",Long.MAX_VALUE);
-            if(!singleHole){
+            if(singleHole){
+                // A partial picture overrides even a fresh matching idle notice.
+                path.probes=session.log;
+                session.log.relayPulse(100,System.nanoTime(),1);
+            }else{
                 path.feedback(60,44);
                 set(path,"moving",true);
                 path.probes=session.log;
@@ -802,6 +830,7 @@ public final class RelayRepairTest {
         }
         System.out.println("PASS adding a PC requires a pinned route and private LAN address");
         relayFirst();
+        desktopActivity();
         pairedPaths();
         long live=silentUdp(true,true), quiet=silentUdp(false,false), shared=silentUdp(false,true);
         if(live<320 || quiet<420 || live>=quiet || shared<560 || shared>=700)

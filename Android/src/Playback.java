@@ -269,6 +269,8 @@ final class Playback {
         String detail=String.format(Locale.US,"%s  •  %.1f Mb/s%nViewer median %.1f ms  ·  %.1f ms p95  ·  %d skipped  ·  %d s",
                 description,mbps,p50,p95,late,(now-started)/1_000_000_000L);
         String route=session.videoRoute();
+        String motion=session.log.motionStats();
+        if(codec!=null && !motion.isEmpty())detail+="\n"+motion;
         if(!route.isEmpty())detail+="\n"+route;
         display.stats(summary,detail);
         measured=now;bytes=0;shown=late=0;

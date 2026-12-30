@@ -48,6 +48,7 @@ final class LanSession implements Closeable {
     private static final int ACCEPT_DELIVERY_TIMING=39, DELIVERY_TIMING=0x0400_0000;
     private static final int ACCEPT_WAIT_REASON=40;
     private static final int TRACK_CARET=41, ANDROID_VIDEO=42, ANDROID_TARGET=43, CARET_FLAG=0x0800_0000;
+    private static final int ACCEPT_ACTIVITY=44, ACTIVITY_FLAG=0x2000_0000, IDLE_PULSE=-5;
     volatile boolean followCaret;
     private boolean caretRequested;
     private boolean samplePaths;
@@ -294,6 +295,7 @@ final class LanSession implements Closeable {
         if(height60!=0)send(ANDROID_VIDEO,(height60<<16)|height120);
         send(preferHevc?HEVC420:AVC,0);
         send(TIMING,0);
+        send(ACCEPT_ACTIVITY,0);
         send(POINTER,0);
         // Check UDP while the first TLS pictures are in flight.
         if(!internet && tryLanVideo){
@@ -417,11 +419,13 @@ final class LanSession implements Closeable {
         for(;;){
             if(copy)readCopyBytes(prefix.array());
             else in.readFully(prefix.array());
-            if(!samplePaths || prefix.getInt(0)!=0 || prefix.getInt(4)!=RELAY_PULSE)return prefix;
-            byte[] stamp=new byte[4];
+            int marker=prefix.getInt(4);
+            if(!samplePaths || prefix.getInt(0)!=0 || (marker!=RELAY_PULSE && marker!=IDLE_PULSE))return prefix;
+            byte[] stamp=new byte[marker==IDLE_PULSE?8:4];
             if(copy)readCopyBytes(stamp);
             else in.readFully(stamp);
-            log.relayPulse(ByteBuffer.wrap(stamp).getInt(),System.nanoTime());
+            var pulse=ByteBuffer.wrap(stamp);
+            log.relayPulse(pulse.getInt(),System.nanoTime(),marker==IDLE_PULSE?pulse.getInt():0);
         }
     }
 
@@ -560,11 +564,11 @@ final class LanSession implements Closeable {
 
     private static int dataOffset(int header){
         return 12+((header&0x4000_0000)!=0?4:0)+((header&CARET_FLAG)!=0?4:0)+((header&TIMING_FLAG)!=0?12:0)+
-            ((header&PATH_TIMING)!=0?8:0)+((header&DELIVERY_TIMING)!=0?8:0);
+            ((header&PATH_TIMING)!=0?8:0)+((header&DELIVERY_TIMING)!=0?8:0)+((header&ACTIVITY_FLAG)!=0?1:0);
     }
 
     private static int videoSize(int header){
-        return header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG|RELAY_REPAIR_FLAG|PATH_TIMING|DELIVERY_TIMING|CARET_FLAG);
+        return header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG|RELAY_REPAIR_FLAG|PATH_TIMING|DELIVERY_TIMING|CARET_FLAG|ACTIVITY_FLAG);
     }
 
     static boolean independent(byte[] record){
@@ -796,7 +800,9 @@ final class LanSession implements Closeable {
         boolean extended=(header&PATH_TIMING)!=0,delivery=(header&DELIVERY_TIMING)!=0;
         if((delivery && !extended) || (extended && (!samplePaths || (header&TIMING_FLAG)==0)))
             throw new IOException("Unexpected path timing.");
-        int size=header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG|PATH_TIMING|DELIVERY_TIMING|CARET_FLAG);
+        boolean activity=(header&ACTIVITY_FLAG)!=0;
+        if(activity && (header&TIMING_FLAG)==0)throw new IOException("Missing activity timing.");
+        int size=header&0x3fff_ffff&~(TIMING_FLAG|HEVC_FLAG|PATH_TIMING|DELIVERY_TIMING|CARET_FLAG|ACTIVITY_FLAG);
         if(size<1 || size>MAX_FRAME) throw new IOException("Unexpected Arcsec frame type or size.");
         picture.avc=header<0;
         picture.hevc=(header&HEVC_FLAG)!=0;
@@ -812,6 +818,7 @@ final class LanSession implements Closeable {
         }else picture.caretX=picture.caretY=-1;
         boolean timing=(header&TIMING_FLAG)!=0;
         if(timing)source.readFully(picture.timing,0,delivery?28:extended?20:12);
+        int idleMs=activity?source.readUnsignedByte():-1;
         boolean key=extended && picture.timing[8]<0;
         if(extended)picture.timing[8]&=127;
         // The host supplies its rate on local TLS frames too. Both the
@@ -821,6 +828,7 @@ final class LanSession implements Closeable {
         if (picture.data.length<size) picture.data=new byte[Math.max(size,64*1024)];
         source.readFully(picture.data,0,size);
         picture.arrived=System.nanoTime();
+        if(activity)log.activity(picture.arrived,idleMs,picture.timing);
         boolean orderedUdp=picture.udp && path.timing.frame==number+1;
         if(picture.udp)number=path.timing.frame-1;
         picture.id=++number;
