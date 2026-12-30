@@ -221,8 +221,8 @@ public final class ViewerActivity extends Activity {
         style.divider(input);
         Switch zoom=option(input,"zoom","Zoom while typing","Magnify the area around the text cursor.",true);
         bind(control,"control",keyboard,zoom);
-        LinearLayout connection=group(body,"Internet");
-        Switch direct=option(connection,"direct","Direct video","Try an encrypted connection before using the relay.",true);
+        LinearLayout connection=group(body,"Connection");
+        Switch direct=option(connection,"direct","Direct video","Use encrypted UDP for saved local PCs and Internet streaming when available.",true);
         style.divider(connection);
         Switch repair=option(connection,"repair","Recover lost packets","Use extra data to reduce interruptions.",true);
         bind(direct,"direct",repair);
@@ -564,6 +564,10 @@ public final class ViewerActivity extends Activity {
             if(!retry)beforeRetry="";
             latest=session.log;
             session.preferHevc=ViewerActivity.this.options.getBoolean("hevc",true);
+            if(relay==null && pin!=null){
+                session.tryLanVideo=ViewerActivity.this.options.getBoolean("direct",true);
+                session.requestFec=ViewerActivity.this.options.getBoolean("repair",true);
+            }
             session.targetHeight=ViewerActivity.this.options.getInt("resolution",0);
             session.targetFps=ViewerActivity.this.options.getInt("fps",0);
             session.enableControl=ViewerActivity.this.options.getBoolean("control",true);

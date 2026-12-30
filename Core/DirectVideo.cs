@@ -8,7 +8,7 @@ using System.Threading.Channels;
 
 namespace Arcsec;
 
-// One LNI3 connection. Pairing, candidate exchange and input control
+// One direct video connection. Pairing, candidate exchange and input control
 // stay on TLS. Each direction uses a separate random key for this session.
 internal sealed class DirectVideo : IDisposable
 {
@@ -81,7 +81,8 @@ internal sealed class DirectVideo : IDisposable
         Put(offer, mapped);
         // A local candidate is useful on routers with no NAT loopback. Never
         // probe a private address supplied by a peer on a different network.
-        if (mapped.Address.Equals(peer.Address) && localPeer.Port > 1023 && LanAddress.IsPrivate(localPeer.Address))
+        if (!LanAddress.IsPrivate(mapped.Address) && mapped.Address.Equals(peer.Address) &&
+            localPeer.Port > 1023 && LanAddress.IsPrivate(localPeer.Address))
         {
             try
             {

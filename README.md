@@ -4,7 +4,7 @@ This is the [experimental Overnight Lab](Lab/README.md) branch. The [main branch
 
 Arcsec streams a Windows desktop to another PC or an Android phone. Android can view once using an Internet invitation, or pair on a trusted local network for repeat access. The Android viewer supports H.264 and HEVC, encrypted direct UDP video, and relay recovery. Automatic quality adjusts the stream as network conditions change.
 
-The current previews are **Windows 0.71.1**, **Linux 0.71.0** and **Android 0.61.0**. Install the viewer over your existing APK to retain saved PCs. See [phone video settings](Android/README.md#stream-quality) and [touch controls](Android/README.md#while-watching).
+The current previews are **Windows 0.72.0**, **Linux 0.71.0** and **Android 0.62.0**. Install the viewer over your existing APK to retain saved PCs. See [phone video settings](Android/README.md#stream-quality) and [touch controls](Android/README.md#while-watching).
 
 | Platform | Get started | Build |
 | --- | --- | --- |
@@ -41,6 +41,8 @@ The host remembers both checkboxes across restarts. **Revoke control** also turn
 
 Choose **Stop and forget viewer** to stop and remove the pairing on the host, or **Forget viewer** when disconnected. On the receiving PC, choose **Forget PC**. There is one saved PC per role. LAN reconnects check both saved certificate fingerprints and the viewer's address. If a private address changes, pair again for LAN access.
 
+On a saved local connection, Android starts video over TLS and checks whether it can exchange encrypted UDP video with the same PC. This keeps large pictures off the connection carrying keyboard, mouse and scroll input. Tap **Show stats** to check for **UDP · local network**. If UDP is unavailable, viewing continues over TCP. Local connections require no public address lookup.
+
 ## Connect an Android phone over the Internet
 
 **Saved PCs** use a persistent iroh identity. There is no temporary address to renew and Arcsec sets no time limit on a saved session.
@@ -57,7 +59,7 @@ Arcsec publishes the host’s iroh relay location for discovery. Relays can see 
 
 For 1080p60, choose **Standard video** at 60 fps and leave **Adjust quality to the connection** checked. For Internet H.264 and HEVC 4:2:0 the host starts at 3 Mb/s, raises quality as the route clears, and limits outstanding video by age, size and picture count. For direct HEVC at 60 fps, Windows spreads the opening packets over more time and raises the initial target in 0.5 Mb/s steps up to 5 Mb/s while the route stays clear. The host keeps HEVC across relay detours and congestion. An HEVC encoder failure can still trigger a switch to H.264. The encoder normally adjusts between 3 and 12 Mb/s when supported. During sustained UDP congestion the host can step down to 1 Mb/s before lowering frame rate. It discounts deliberate packet spacing when measuring slow writes. This can soften text during motion. The host requests a 15-second refresh interval at full cadence. For Internet H.264 it requests Main profile with CABAC and no B-frames to reduce keyframe size. It retries Baseline if the encoder rejects the output format. After a slowdown, each clear 12-picture window with fresh acknowledgments and a drained UDP queue can restore up to 10 fps before bitrate rises. On a stationary desktop the host checks for changes and sends occasional pictures to keep input available. Lower FPS at rest is expected.
 
-Android enables **Settings → Internet → Direct video** by default. After approval each device asks [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) for its public IPv4 address and UDP port. The paired devices exchange public and local connection addresses inside TLS. They try simultaneous UDP probes, first on public mappings, then on a matching private network if both devices have the same public IP. The receiver must answer an authenticated challenge on that path before the PC sends any video. Clear the checkbox to skip address discovery and send everything through the relay.
+Android enables **Settings → Connection → Direct video** by default. For Internet sessions, each device asks [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) for its public IPv4 address and UDP port. The paired devices exchange public and local connection addresses inside TLS. They try simultaneous UDP probes, first on public mappings, then on a matching private network if both devices have the same public IP. The receiver must answer an authenticated challenge on that path before the PC sends any video. Clear the checkbox to skip address discovery and send everything through the relay.
 
 Direct mode encrypts each video fragment with AES-256-GCM using a fresh session key. The viewer requests missing fragments and decodes complete pictures in order. If probes fail, the stream starts on the relay. If UDP stops working during playback, the viewer requests the first missing picture over TLS. The host replays outstanding pictures from its bounded history and continues on the relay. Input and automatic permission checks always use the paired TLS connection. The iroh stream carries control messages and fallback video for the session. No router or firewall changes are made.
 

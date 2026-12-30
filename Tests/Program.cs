@@ -1511,6 +1511,30 @@ Console.WriteLine("PASS 60 fps AVC and HEVC 4:2:0 distinguish slow feedback from
     Check(!wait.IsCompleted, "a slow 4K120 phone bounds the local capture queue");
     lan.Received(3);
     Check(!await wait, "a cumulative decode receipt reopens local capture without a route change");
+    using var retry = new DirectRetry((IPAddress.Loopback, IPAddress.Loopback));
+    var saved = new Session.VideoReceipts(false, null) { AndroidVideoRequested = true, Retry = retry };
+    saved.EnableParity();
+    saved.EnablePathTiming();
+    saved.RequestRepair(0);
+    saved.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+    Check(!await saved.WaitForRoomAsync(tls, 120, 36, null, default) &&
+        !saved.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).RelayFallback, "local TCP plays while UDP is checked");
+    using var path = new DirectVideo(new UdpClient(), RandomNumberGenerator.GetBytes(32));
+    saved.Attach(path);
+    saved.RequestUdp(1);
+    Check(await saved.WaitForRoomAsync(tls, 120, 36, null, default) && path.PathTiming &&
+        path.ForwardErrorCorrection && saved.RelayRepairEnabled, "a saved Android LAN session can switch to protected UDP");
+
+    var offer = new byte[12];
+    IPAddress.Loopback.GetAddressBytes().CopyTo(offer, 0);
+    BinaryPrimitives.WriteUInt16BigEndian(offer.AsSpan(4), 49000);
+    var rejected = false;
+    using var invalid = await DirectReceipts.OpenAsync(tls, true, default, offer, (reply, _) => {
+        rejected = reply.Length == 76 && !reply.Span.ContainsAnyExcept((byte)0);
+        return ValueTask.CompletedTask;
+    }, (IPAddress.Loopback, IPAddress.Parse("127.0.0.2")));
+    Check(invalid is null && rejected, "a LAN offer cannot redirect video to a different IP from its TLS peer");
+
     var policy = new VideoAdaptation(VideoProfile.Choices[4]);
     for (int i = 0; i < 12; i++)
         policy.Observe(new VideoDelivery(FrameCodec.Hevc420, TimeSpan.Zero, 3) { WaitedForRoom = true });

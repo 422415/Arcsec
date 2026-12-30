@@ -27,7 +27,7 @@ final class LanSession implements Closeable {
     static final String NOTICE = "LANSHARE-PAIR/1 ";
     private static final int POINTER = 13, RECEIVED = 14, AVC = 17, TIMING = 25, HEVC420 = 26;
     private static final int TIMING_FLAG=0x0200_0000, HEVC_FLAG=0x0100_0000;
-    boolean preferHevc,enableControl=true,tryDirectReceipts,tryDirectVideo,allowLocalVideo=true,requestFec=true;
+    boolean preferHevc,enableControl=true,tryDirectReceipts,tryDirectVideo,tryLanVideo,allowLocalVideo=true,requestFec=true;
     int height60,height120,targetHeight,targetFps;
     float displayHz;
     String decoderName;
@@ -273,7 +273,7 @@ final class LanSession implements Closeable {
     }
 
     void requestVideo(boolean internet) throws IOException {
-        if(internet && tryDirectVideo){
+        if(internet?tryDirectVideo:tryLanVideo){
             if(requestFec){
                 send(ACCEPT_XOR12,0);
                 log.event("Requested UDP forward error correction");
@@ -295,9 +295,16 @@ final class LanSession implements Closeable {
         send(preferHevc?HEVC420:AVC,0);
         send(TIMING,0);
         send(POINTER,0);
-        // Gather candidates while the first relay picture is in flight.
-        // The picture reader still sends the offer in stream order.
-        if(samplePaths && media==null)retryDirect();
+        // Check UDP while the first TLS pictures are in flight.
+        if(!internet && tryLanVideo){
+            // Older hosts ignore the three offer records and keep streaming
+            // on TLS. Never start public candidate discovery on a LAN.
+            var attempt=new DirectVideo.Candidate();
+            retry=attempt;
+            if(socket.isClosed()){attempt.close();return;}
+            attempt.gatherLan(socket.getLocalAddress(),socket.getInetAddress());
+            offerCandidate();
+        }else if(internet && samplePaths && media==null)retryDirect();
     }
 
     private void retryDirect() throws IOException {
@@ -312,6 +319,10 @@ final class LanSession implements Closeable {
         if(gathering==null || !gathering.isDone())return;
         gathering.join();
         gathering=null;
+        offerCandidate();
+    }
+
+    private void offerCandidate() throws IOException {
         var addresses=retry.candidates;
         if(addresses.getInt(0)==0){finishRetry();return;}
         // Three ordinary permission-free input records carry the same 12
@@ -319,10 +330,11 @@ final class LanSession implements Closeable {
         synchronized(this){
             for(int i=0;i<3;i++)send(RETRY_CANDIDATE+i,addresses.getInt(i*4));
         }
-        log.event("Checking a fresh UDP route during relay playback");
+        log.event(tryLanVideo?"Checking encrypted local UDP video":"Checking a fresh UDP route during relay playback");
     }
 
     private void finishRetry(){
+        if(tryLanVideo && media==null)log.event("Local UDP unavailable, continuing on local TCP");
         retry.close();
         retry=null;
         checking=null;
@@ -664,8 +676,8 @@ final class LanSession implements Closeable {
         replayNext=0;
         requestedUdp=onRelay=false;
         path.resume();
-        log.event("Direct UDP video restored at picture "+(picture.udp?path.timing.frame:number+1)
-                +(picture.udp?" before relay marker":""));
+        log.event((tryLanVideo?"Encrypted local UDP video active at picture ":"Direct UDP video restored at picture ")
+                +(picture.udp?path.timing.frame:number+1)+(picture.udp && !tryLanVideo?" before relay marker":""));
     }
 
     private byte[] handoff(DirectVideo path,Picture picture) throws IOException {
@@ -705,7 +717,7 @@ final class LanSession implements Closeable {
                 path.abandoned+=id-number-1;
                 path.restarts++;
                 number=id-1;
-                log.event("Resumed on a fresh relay keyframe at picture "+id);
+                log.event("Resumed on a fresh "+(tryLanVideo?"local TCP":"relay")+" keyframe at picture "+id);
             }
             if(id<=number){
                 // UDP won or a self-contained IDR bypassed this reference.
@@ -760,7 +772,7 @@ final class LanSession implements Closeable {
                         if(cache!=0)send(RELAY_CACHE,cache);
                         send(RESUME_RELAY,number+1);
                     }
-                    log.event("UDP video interrupted, resuming on relay at picture "+(number+1));
+                    log.event("UDP video interrupted, resuming on "+(tryLanVideo?"local TCP":"relay")+" at picture "+(number+1));
                 }
             }
             if(onRelay && path!=null){
@@ -823,7 +835,7 @@ final class LanSession implements Closeable {
             if(timing)path.feedback(picture.fps,picture.timing[11]&255);
             path.arrived(number,extended && log.sharedPause(picture.arrived,path.timing));
         }
-        else if(tryDirectVideo){
+        else if(tryDirectVideo || (tryLanVideo && path!=null)){
             // Keep the ordered TLS receipt. During replay the signed boundary
             // also lets an in-order original free space via the UDP uplink.
             if(onRelay && path!=null){
@@ -844,7 +856,7 @@ final class LanSession implements Closeable {
 
     String videoRoute(){
         DirectVideo path=media;
-        return path!=null && !onRelay?"UDP · "+path.route:tryDirectVideo?"Relay":"";
+        return path!=null && !onRelay?"UDP · "+path.route:tryLanVideo?"TCP · local network":tryDirectVideo?"Relay":"";
     }
 
     void submitted(long grant,long time) {

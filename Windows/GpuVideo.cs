@@ -297,7 +297,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
 
     public void RequestKeyFrame()
     {
-        if (internet && encoder != 0 && !useHevc) NativeVideo.LanRequestKeyFrame(encoder);
+        if ((internet || android) && encoder != 0 && !useHevc) NativeVideo.LanRequestKeyFrame(encoder);
     }
 
     public Task<ReadOnlyMemory<byte>> StillText()

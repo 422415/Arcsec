@@ -139,9 +139,23 @@ final class DirectVideo implements Closeable {
     // endpoint restrictions, challenge check and per-attempt session keys.
     static final class Candidate implements Closeable {
         private volatile DatagramSocket socket;
+        private InetAddress lanHost;
         private volatile boolean closed;
         final byte[] offer=new byte[76];
         final ByteBuffer candidates=ByteBuffer.allocate(12);
+
+        // A saved LAN connection already knows both private addresses. Bind
+        // to the same interface as TLS and offer only this socket, without STUN.
+        void gatherLan(InetAddress local,InetAddress host){
+            lanHost=host;
+            try{
+                var s=new DatagramSocket(new InetSocketAddress(local,0));
+                socket=s;
+                if(closed){s.close();return;}
+                s.setReceiveBufferSize(1024*1024);
+                put(candidates,local,s.getLocalPort());
+            }catch(IOException | SecurityException unavailable){close();}
+        }
 
         void gather(InetAddress local,boolean allowLocal){
             try {
@@ -158,7 +172,7 @@ final class DirectVideo implements Closeable {
         boolean offered() throws IOException {return endpoint(offer,0).getPort()!=0;}
 
         boolean verify(){
-            try{return socket!=null && check(socket,offer,candidates.array());}
+            try{return socket!=null && check(socket,offer,candidates.array(),lanHost);}
             catch(IOException | GeneralSecurityException | SecurityException unavailable){return false;}
         }
 
@@ -166,7 +180,7 @@ final class DirectVideo implements Closeable {
             if(path==0)return null;
             if(!ready || closed || path>2)throw new IOException("Invalid UDP path decision.");
             try {
-                DirectVideo result=new DirectVideo(socket,offer,path);
+                DirectVideo result=new DirectVideo(socket,offer,lanHost==null?path:2);
                 result.kernel=KernelReceiver.open(socket,result.buffer);
                 socket=null;
                 return result;
@@ -181,12 +195,13 @@ final class DirectVideo implements Closeable {
         }
     }
 
-    private static boolean check(DatagramSocket socket,byte[] offer,byte[] mine)
+    private static boolean check(DatagramSocket socket,byte[] offer,byte[] mine,InetAddress lanHost)
             throws IOException,GeneralSecurityException {
         var external=endpoint(offer,0);
-        LanSession.relayAddress(external.getAddress().getHostAddress()+":"+external.getPort());
+        if(lanHost==null) LanSession.relayAddress(external.getAddress().getHostAddress()+":"+external.getPort());
+        else if(!lanHost.equals(external.getAddress()) || external.getPort()<=1023)return false;
         var lan=endpoint(offer,6);
-        boolean shared=lan.getPort()>1023 && lan.getAddress().isSiteLocalAddress()
+        boolean shared=lanHost==null && lan.getPort()>1023 && lan.getAddress().isSiteLocalAddress()
             && endpoint(mine,6).getAddress().isSiteLocalAddress()
             && external.getAddress().equals(endpoint(mine,0).getAddress())
             && ((ByteBuffer.wrap(mine).getInt(6)^ByteBuffer.wrap(offer).getInt(6))>>>8)==0;
@@ -207,8 +222,9 @@ final class DirectVideo implements Closeable {
             p.setLength(challenge.length);
             try{socket.receive(p);}catch(SocketTimeoutException timeout){continue;}
             // Some NATs assign a different source port for this peer.
-            boolean fromPublic=p.getPort()>1023 && external.getAddress().equals(p.getAddress());
-            if(p.getLength()!=48 || (!fromPublic && !(shared && lan.equals(p.getSocketAddress()))))continue;
+            boolean fromPeer=lanHost!=null?external.equals(p.getSocketAddress()):
+                p.getPort()>1023 && external.getAddress().equals(p.getAddress());
+            if(p.getLength()!=48 || (!fromPeer && !(shared && lan.equals(p.getSocketAddress()))))continue;
             m.update(challenge,0,16);
             if(!MessageDigest.isEqual(m.doFinal(),Arrays.copyOfRange(challenge,16,48)))continue;
             System.arraycopy(challenge,0,challenge,1,16);
@@ -994,9 +1010,13 @@ final class DirectVideo implements Closeable {
                     copyWins++;
                     return copy;
                 }
+                // A local desktop can stop moving after any frame. Give the
+                // 180 ms idle refresh a scheduling margin. A fragment or a
+                // later picture proves activity and still gets normal repair.
+                boolean idle=session.tryLanVideo && newest<next && waiting<200_000_000L;
                 // A lone unfinished head can be stranded by a route outage.
                 // Later pictures still take the ordered repair path.
-                if(next>1 && moving && hevc &&
+                if(!idle && next>1 && moving && hevc &&
                         (pending.isEmpty() || (picture!=null && pending.size()==1)) &&
                         relayReadyAfterSilence(lastValidUdp,now))
                     return null;
@@ -1004,7 +1024,7 @@ final class DirectVideo implements Closeable {
                 // are quiet. Keep sending receipts and repairing known holes.
                 boolean quiet=moving && newest<next && probes!=null && waiting>=70_000_000L &&
                         probes.relayQuiet(timing.started,now);
-                if(moving && !quiet && picture==null && newest<next && requested[next%WINDOW]==0 &&
+                if(!idle && moving && !quiet && picture==null && newest<next && requested[next%WINDOW]==0 &&
                         waiting>=Math.max(115_000_000L,roundTrip*2) && now>=wholeAfter){
                     request(next,-1);
                     requested[next%WINDOW]=1;
@@ -1013,7 +1033,7 @@ final class DirectVideo implements Closeable {
                 }
                 // An ongoing keyframe can span many packets. Leave it alone
                 // while data is still flowing and no successor has arrived.
-                if(!askedRelay && previousDeadline==0 && session.canRequestCopy(next,now)){
+                if(!idle && !askedRelay && previousDeadline==0 && session.canRequestCopy(next,now)){
                     long backoff=session.backupBackoff(),delay=session.backupDelay();
                     // Probe spacing can recover well before the copy EWMA.
                     // Try normal timing once the cooldown has expired. Never
