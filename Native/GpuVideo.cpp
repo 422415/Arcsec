@@ -313,6 +313,11 @@ struct Encoder {
     }
     std::chrono::steady_clock::time_point lastGraphicsInput{};
     UINT graphicsInputsInFlight = 0;
+    // Capture-thread counts since the last output. An arrival alone does
+    // not prove a pixel changed. Reuse the existing GPU comparison results.
+    struct SourceCounts {
+        UINT arrivals = 0, taken = 0, empty = 0, repeats = 0, samples = 0, changes = 0, late = 0;
+    } sourceCounts;
     ComPtr<ID3D11Texture2D> returnRows;
     ComPtr<ID3D11Texture2D> stillPixels;
     bool rowsPending = false;
@@ -648,6 +653,10 @@ struct Encoder {
         if (FAILED(ctx->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &data))) return false;
         const bool same = !*static_cast<const UINT*>(data.pData);
         ctx->Unmap(readback.Get(), 0);
+        if (internet && graphicsCapture) {
+            ++sourceCounts.samples;
+            if (!same) ++sourceCounts.changes;
+        }
         return same;
     }
 
@@ -683,6 +692,7 @@ struct Encoder {
             row ? &row->wgcId : nullptr);
         if (row) row->acquired = EncoderTrace::Now();
         if (result == S_FALSE) {
+            if (internet) ++sourceCounts.empty;
             if (trace) ++trace->captureTimeouts;
             if (!haveDesktop || SkipInternetRepeat() || (sparseVideo && std::chrono::steady_clock::now() - lastGraphicsInput < IdleRefresh()))
                 return S_FALSE;
@@ -703,7 +713,12 @@ struct Encoder {
             row->accumulated = arrivals;
         }
         if (internet) {
-            if (SkipInternetRepeat(surface.Get())) return S_FALSE;
+            sourceCounts.arrivals += arrivals;
+            ++sourceCounts.taken;
+            if (SkipInternetRepeat(surface.Get())) {
+                ++sourceCounts.repeats;
+                return S_FALSE;
+            }
             CopyDesktop(surface.Get(), row);
             return S_OK;
         }
@@ -1422,6 +1437,16 @@ extern "C" __declspec(dllexport) UINT __cdecl LanFrameTiming(void* encoder) {
     return static_cast<Encoder*>(encoder)->frameTiming;
 }
 
+extern "C" __declspec(dllexport) UINT64 __cdecl LanTakeSourceCounts(void* encoder) {
+    auto& counts = static_cast<Encoder*>(encoder)->sourceCounts;
+    UINT64 packed = 0;
+    for (UINT count : {counts.arrivals, counts.taken, counts.empty, counts.repeats,
+                       counts.samples, counts.changes, counts.late})
+        packed = (packed << 8) | std::min(count, 255U);
+    counts = {};
+    return packed;
+}
+
 // Resolution changes leave the desktop, capture session and D3D device intact.
 // A new transform supplies a clean reference boundary and fresh parameter sets.
 extern "C" __declspec(dllexport) HRESULT __cdecl LanResizeInternetHevc(
@@ -1623,7 +1648,13 @@ extern "C" __declspec(dllexport) HRESULT __cdecl LanEncodeFrameWithBudget(
         // Distinguish a deliberately suppressed repeat from a late encoder.
         // An outstanding input can still produce a changed picture.
         if (codec->skippedIdle && !codec->graphicsInputsInFlight) return 2;
-        if (left <= 0 || codec->skippedIdle) return S_FALSE;
+        // A repeat cannot cancel a previous HEVC input. Drain its output
+        // inside this slot without asking WGC to capture the same slot again.
+        if (codec->skippedIdle && codec->main420) submitted = true;
+        if (left <= 0 || (codec->skippedIdle && !submitted)) {
+            if (codec->graphicsInputsInFlight && codec->internet) ++codec->sourceCounts.late;
+            return S_FALSE;
+        }
         codec->WaitForEncoder(static_cast<DWORD>(std::min<int64_t>(left, 1000)));
     }
 }

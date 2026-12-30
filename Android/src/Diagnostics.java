@@ -22,6 +22,12 @@ final class Diagnostics {
     private boolean hasActivity;
     private int idleIntervals,motionStalls,motionLongStalls;
     private long idleTime,motionGap;
+    private boolean hasSource;
+    private int wheels,arrivals,taken,emptyPolls,repeats,checks,changed,latePolls,sourcePictures,lastRenders;
+    private double longestSend;
+    private long swipeArrivals,swipeTaken,swipeChecks,swipeChanged,swipePictures;
+    private double swipeMs;
+    private boolean scrolling;
     private int udpPictures,repairRounds,recovered,receiptRepeats,gaps50,gaps100;
     private int wholeRequests,copyRequests,copyWins,copyDeferrals;
     private int aheadRequests,aheadReady;
@@ -366,6 +372,36 @@ final class Diagnostics {
 
     synchronized int renderCount(){return renders;}
 
+    // Windows reports WGC callbacks, capture attempts and the existing
+    // pixel comparisons. Only the sampled pairs have a known pixel result.
+    synchronized void source(long counts,byte[] timing){
+        if(ended!=0)return;
+        hasSource|=counts!=0;
+        int arrived=(int)(counts>>>48)&255, picked=(int)(counts>>>40)&255;
+        int sampled=(int)(counts>>>16)&255, different=(int)(counts>>>8)&255;
+        wheels+=(int)(counts>>>56)&127;
+        arrivals+=arrived;
+        taken+=picked;
+        emptyPolls+=(int)(counts>>>32)&255;
+        repeats+=(int)(counts>>>24)&255;
+        checks+=sampled;
+        changed+=different;
+        latePolls+=(int)counts&255;
+        sourcePictures++;
+        double interval=ms(timing,4);
+        longestSend=Math.max(longestSend,interval);
+        // Exclude the transition out of idle before the first wheel event.
+        if(scrolling && counts<0 && interval>0){
+            swipeMs+=interval;
+            swipeArrivals+=arrived;
+            swipeTaken+=picked;
+            swipeChecks+=sampled;
+            swipeChanged+=different;
+            swipePictures++;
+        }
+        scrolling=counts<0;
+    }
+
     // A shorter run of repeats can be ordinary scrolling at a lower source
     // rate. Only remove sustained, confirmed pauses, never a long gap alone.
     synchronized void activity(long arrived,int skippedMs,byte[] timing){
@@ -451,8 +487,13 @@ final class Diagnostics {
         if(ended!=0)return;
         if(samples.size()==30)samples.removeFirst();
         String host=host();
-        samples.addLast(String.format(Locale.US,"%.1f  %.1f  %.2f  %.2f  %.2f  %.2f  %.1f  %.1f  %d%s\n",
-                seconds(now),fps,mbps,p50,p95,p99,receiveGap*1e-6,submitGap*1e-6,late,host));
+        String source=hasSource?String.format(Locale.US," | %d %d %d %d %d %d/%d %d %.1f %d %d",
+                wheels,arrivals,taken,emptyPolls,repeats,changed,checks,latePolls,longestSend,sourcePictures,renders-lastRenders):"";
+        samples.addLast(String.format(Locale.US,"%.1f  %.1f  %.2f  %.2f  %.2f  %.2f  %.1f  %.1f  %d%s%s\n",
+                seconds(now),fps,mbps,p50,p95,p99,receiveGap*1e-6,submitGap*1e-6,late,host,source));
+        wheels=arrivals=taken=emptyPolls=repeats=checks=changed=latePolls=sourcePictures=0;
+        longestSend=0;
+        lastRenders=renders;
         if(receiveGap>worstReceive)worstHost=host;
         worstReceive=Math.max(worstReceive,receiveGap);
         worstSubmit=Math.max(worstSubmit,submitGap);
@@ -546,6 +587,9 @@ final class Diagnostics {
         if(hasActivity && renders>0)out.append(motionStats()).append(String.format(Locale.US,
             ", %.2f s excluded, motion gaps >=50 / >=100 ms %d / %d, max %.1f ms\n",
             idleTime*1e-9,motionStalls,motionLongStalls,motionGap*1e-6));
+        if(swipeMs>0)out.append(String.format(Locale.US,
+            "Scrolling incl. 300 ms tail (%.2f s) · Windows surfaces / captured / sent per second %.1f / %.1f / %.1f · pixel pairs changed %d/%d sampled\n",
+            swipeMs/1000,swipeArrivals*1000.0/swipeMs,swipeTaken*1000.0/swipeMs,swipePictures*1000.0/swipeMs,swipeChanged,swipeChecks));
         if(renders>0)out.append("Callbacks by reported display rate (60 / 120 / other Hz) ")
             .append(at60).append(" / ").append(at120).append(" / ").append(renders-at60-at120).append('\n');
         if(hasTimings){
@@ -595,7 +639,9 @@ final class Diagnostics {
         if(!samples.isEmpty()){
             out.append("Recent intervals. FPS counts submissions. Viewer ms from full picture receipt to display queue.\n");
             out.append("end_s  fps  Mb/s  p50  p95  p99  maxRxGap_ms  maxSubmitGap_ms  skipped");
-            out.append(hasTimings?"  host\n":"\n");
+            if(hasTimings)out.append("  host");
+            if(hasSource)out.append(" | wheel WGC taken empty repeats changed/sampled lateEncoder maxSend_ms received rendered");
+            out.append('\n');
             for(String line:samples)out.append(line);
         }
         return out.toString();

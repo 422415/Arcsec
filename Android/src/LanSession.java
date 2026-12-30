@@ -52,6 +52,7 @@ final class LanSession implements Closeable {
     volatile boolean followCaret;
     private boolean caretRequested;
     private boolean samplePaths;
+    private boolean sourceTiming;
     private FutureTask<ByteBuffer> idleRelay;
     private Diagnostics.Backup backup;
     private volatile long backupDelay;
@@ -212,11 +213,11 @@ final class LanSession implements Closeable {
         // Hosts without these extensions keep the original handshake.
         if(internet && tryDirectVideo){
             SSLParameters parameters=tls.getSSLParameters();
-            parameters.setApplicationProtocols(new String[]{"arcsec-media/1"});
+            parameters.setApplicationProtocols(new String[]{"arcsec-media/2","arcsec-media/1"});
             tls.setSSLParameters(parameters);
         }else if(!internet && saved!=null){
             SSLParameters parameters=tls.getSSLParameters();
-            parameters.setApplicationProtocols(new String[]{"arcsec-saved/1"});
+            parameters.setApplicationProtocols(new String[]{"arcsec-saved/2","arcsec-saved/1"});
             tls.setSSLParameters(parameters);
         }
         tls.setSoTimeout(internet?10000:5500);
@@ -255,7 +256,9 @@ final class LanSession implements Closeable {
         step(APPROVAL);
         tls.setSoTimeout(35000);
         if(in.readUnsignedByte()!=1) throw new IOException("The PC declined the request.");
-        if(!internet && saved!=null && "arcsec-saved/1".equals(tls.getApplicationProtocol())){
+        String protocol=(internet?tryDirectVideo:saved!=null)?tls.getApplicationProtocol():null;
+        sourceTiming="arcsec-media/2".equals(protocol) || "arcsec-saved/2".equals(protocol);
+        if(!internet && saved!=null && (sourceTiming || "arcsec-saved/1".equals(protocol))){
             byte[] ticket=new byte[48];
             in.readFully(ticket);
             internetCode="ARC2."+Base64.getUrlEncoder().encodeToString(ticket);
@@ -264,7 +267,7 @@ final class LanSession implements Closeable {
             step("Checking direct video route");
             tls.setSoTimeout(6500);
             DirectVideo path=DirectVideo.open(in,out,allowLocalVideo,log);
-            if(path==null && "arcsec-media/1".equals(tls.getApplicationProtocol())){
+            if(path==null && (sourceTiming || "arcsec-media/1".equals(protocol))){
                 log.event("Checking iroh video datagrams");
                 path=DirectVideo.openIroh(in,out,socket,log);
             }
@@ -573,9 +576,9 @@ final class LanSession implements Closeable {
         }
     }
 
-    private static int dataOffset(int header){
+    private static int dataOffset(int header,boolean sourceTiming){
         return 12+((header&0x4000_0000)!=0?4:0)+((header&CARET_FLAG)!=0?4:0)+((header&TIMING_FLAG)!=0?12:0)+
-            ((header&PATH_TIMING)!=0?8:0)+((header&DELIVERY_TIMING)!=0?8:0)+((header&ACTIVITY_FLAG)!=0?1:0);
+            ((header&PATH_TIMING)!=0?8:0)+((header&DELIVERY_TIMING)!=0?8:0)+((header&ACTIVITY_FLAG)!=0?(sourceTiming?9:1):0);
     }
 
     private static int videoSize(int header){
@@ -586,7 +589,10 @@ final class LanSession implements Closeable {
         int header=ByteBuffer.wrap(record).getInt();
         boolean hevc=(header&HEVC_FLAG)!=0;
         if((header<0)==hevc)return false;
-        int offset=dataOffset(header);
+        // A fully assembled datagram record has an exact length. The
+        // activity field is one byte in v1 and nine in v2.
+        int offset=dataOffset(header,false);
+        if((header&ACTIVITY_FLAG)!=0 && record.length-offset==videoSize(header)+8)offset+=8;
         return videoSize(header)==record.length-offset && VideoConfig.independent(record,offset,hevc);
     }
 
@@ -618,7 +624,7 @@ final class LanSession implements Closeable {
         }
         int size=videoSize(header);
         if(size<1 || size>MAX_FRAME)throw new IOException("Invalid relay replay size.");
-        int length=dataOffset(header)+size;
+        int length=dataOffset(header,sourceTiming)+size;
         byte[] record=new byte[length];
         System.arraycopy(prefix.array(),0,record,0,8);
         in.readFully(record,8,length-8);
@@ -830,6 +836,7 @@ final class LanSession implements Closeable {
         boolean timing=(header&TIMING_FLAG)!=0;
         if(timing)source.readFully(picture.timing,0,delivery?28:extended?20:12);
         int idleMs=activity?source.readUnsignedByte():-1;
+        long sourceCounts=activity && sourceTiming?source.readLong():0;
         boolean key=extended && picture.timing[8]<0;
         if(extended)picture.timing[8]&=127;
         // The host supplies its rate on local TLS frames too. Both the
@@ -840,6 +847,7 @@ final class LanSession implements Closeable {
         source.readFully(picture.data,0,size);
         picture.arrived=System.nanoTime();
         if(activity)log.activity(picture.arrived,idleMs,picture.timing);
+        if(activity && sourceTiming)log.source(sourceCounts,picture.timing);
         boolean orderedUdp=picture.udp && path.timing.frame==number+1;
         if(picture.udp)number=path.timing.frame-1;
         picture.id=++number;

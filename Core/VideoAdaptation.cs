@@ -18,6 +18,7 @@ public readonly record struct VideoDelivery(FrameCodec Codec, TimeSpan WriteTime
     public bool WaitedForRoom { get; init; }
     public bool RelayFallback { get; init; }
     public bool DirectMedia { get; init; }
+    public bool Scrolling { get; init; }
     public bool SharedPause { get; init; }
 }
 
@@ -48,6 +49,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
     public int FramesPerSecond { get; private set; } = profile.FramesPerSecond;
     public double BitrateMbps { get; private set; } = internet ? InternetStartupMbps : profile.Bitrate / 1_000_000;
     private long windowBytes, windowWireBytes;
+    private int scrollPictures;
     private double windowSeconds, fullSizeMbps, overheadMbps;
     private bool onBackup, wasDirect;
     private double returnMbps;
@@ -285,19 +287,28 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             }
             if (framesMeasured == 1)
             {
+                scrollPictures = 0;
                 windowWireBytes = 0;
                 windowSeconds = 0;
             }
             windowBytes += delivery.PictureBytes;
             windowWireBytes += delivery.WireBytes;
             windowSeconds += delivery.SendInterval.TotalSeconds;
+            if (delivery.Scrolling && directHevc && fpsLimit == 120 && profile.Width > Session.MaximumWidth &&
+                delivery.SendInterval.TotalMilliseconds is > 0 and <= 65 && !flushing && !stalled)
+                scrollPictures++;
             if (framesMeasured < WindowSize) return;
             // A pause or an idle desktop must not look like cheap 1080p.
             // Price full-size motion at the last sustained delivery rate,
             // including parity, retransmissions and tagged relay copies.
             bool measured = delivery.DirectMedia && windowWireBytes > 0 &&
                 windowSeconds * FramesPerSecond is >= 10.5 and <= 14.4;
-            double wireMbps = measured ? windowWireBytes * 8e-6 / windowSeconds : 0;
+            // An app painting at 30–60 Hz on a 120 Hz desktop can establish
+            // recovery to 5 Mbps. Price the real traffic, never extrapolate
+            // those pictures to 120 fps or count repair bytes as demand.
+            bool scrolling = scrollPictures == WindowSize && windowSeconds > 14.4 / FramesPerSecond;
+            double wireMbps = (measured || scrolling) ? windowWireBytes * 8e-6 / windowSeconds : 0;
+            double scrollMbps = scrolling ? windowBytes * 8e-6 / windowSeconds : 0;
             if (measured)
             {
                 double overhead = Math.Max(0, windowWireBytes - windowBytes) * 8e-6 / windowSeconds;
@@ -359,8 +370,11 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 // Do not raise the rate while recovery traffic alone
                 // pushes the stream materially over its current budget.
                 bool starting = delivery.DirectMedia && BitrateMbps is >= InternetStartupMbps and < InternetBitrateMbps;
+                bool scrollProbe = scrollMbps >= 1 && wireMbps >= scrollMbps &&
+                    wireMbps <= Math.Min(BitrateMbps, scrollMbps * 1.2);
                 bool canProbe = restoring ? drained : starting && FramesPerSecond == fpsLimit
-                    ? drained && measured && (busy || wireMbps >= 1)
+                    ? drained && ((measured && (busy || wireMbps >= 1)) || scrollProbe)
+                    : scrolling && FramesPerSecond == fpsLimit ? drained && scrollProbe && scrollMbps >= BitrateMbps * .65
                     : busy || FramesPerSecond < fpsLimit;
                 // After congestion at high rates, a large picture can look
                 // busy even while its packets are still draining. Require
