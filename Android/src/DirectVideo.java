@@ -108,9 +108,14 @@ final class DirectVideo implements Closeable {
             if(ip instanceof Inet4Address){server=(Inet4Address)ip;break;}
         if(server==null)throw new UnknownHostException();
         var target=new InetSocketAddress(server,3478);
-        // The iroh TLS socket ends at 127.0.0.1. Use the video socket's
-        // outgoing interface for the local candidate, including on retries.
-        socket.connect(target);
+        // Keep the bound video socket unconnected throughout discovery.
+        // A disconnect after STUN can change its binding before the PC's
+        // challenge arrives. Use a separate route lookup for the LAN IP.
+        InetAddress local=null;
+        if(allowLocal)try(var route=new DatagramSocket(null)){
+            route.connect(target);
+            local=route.getLocalAddress();
+        }
         byte[] tx=new byte[12];new SecureRandom().nextBytes(tx);
         byte[] request=ByteBuffer.allocate(20).putInt(0x00010000).putInt(COOKIE).put(tx).array();
         var binding=new DatagramPacket(request,request.length,target);
@@ -133,8 +138,7 @@ final class DirectVideo implements Closeable {
                 b.getShort();
                 short port=(short)(b.getShort()^(COOKIE>>>16));
                 candidates.putInt(b.getInt()^COOKIE).putShort(port);
-                InetAddress local=socket.getLocalAddress();
-                if(allowLocal && local instanceof Inet4Address && local.isSiteLocalAddress())
+                if(local instanceof Inet4Address && local.isSiteLocalAddress())
                     put(candidates,local,socket.getLocalPort());
                 return;
             }
@@ -142,10 +146,11 @@ final class DirectVideo implements Closeable {
         }
     }
 
-    static DirectVideo open(DataInputStream in,OutputStream out,boolean allowLocal,Diagnostics log)
+    static DirectVideo open(DataInputStream in,OutputStream out,boolean allowLocal,boolean tryIroh,Diagnostics log)
             throws IOException {
         try(var attempt=new Candidate()){
             attempt.gather(allowLocal);
+            attempt.tryIrohNext=tryIroh;
             out.write(attempt.candidates.array());
             in.readFully(attempt.offer);
             if(attempt.offered()){
@@ -185,6 +190,7 @@ final class DirectVideo implements Closeable {
         private volatile DatagramSocket socket;
         private InetAddress lanHost;
         private boolean iroh;
+        private boolean tryIrohNext;
         private volatile boolean closed;
         final byte[] offer=new byte[76];
         final ByteBuffer candidates=ByteBuffer.allocate(12);
@@ -211,7 +217,6 @@ final class DirectVideo implements Closeable {
                 s.setReceiveBufferSize(1024*1024);
                 failure="phone STUN socket error";
                 discover(s,candidates,allowLocal);
-                s.disconnect(); // Keep the bound port, allow the PC's challenges.
                 failure=candidates.getInt(0)==0?"phone STUN reply missing IPv4 mapping":"PC declined offer";
             }catch(UnknownHostException dns){failure="phone STUN IPv4 lookup failed";}
             catch(SocketTimeoutException timeout){failure="phone STUN timed out";}
@@ -285,14 +290,18 @@ final class DirectVideo implements Closeable {
         m.update(knock,0,4);m.doFinal(knock,4);
         byte[] challenge=new byte[49];
         var p=new DatagramPacket(challenge,challenge.length);
-        socket.setSoTimeout(130);
-        long end=System.nanoTime()+(shared?1650L:950L)*1_000_000,knockAt=0;
+        // On a matching public mapping and private subnet the PC tries
+        // LAN for 150 ms. Allow for the offer in flight, then use iroh.
+        // Public-only paths and retries keep their full verification time.
+        boolean quick=shared && attempt.tryIrohNext;
+        socket.setSoTimeout(quick?40:130);
+        long end=System.nanoTime()+(quick?280L:shared?1650L:950L)*1_000_000,knockAt=0;
         while(System.nanoTime()<end){
             long now=System.nanoTime();
             if(now>=knockAt){
-                socket.send(new DatagramPacket(knock,knock.length,external));
                 if(shared)socket.send(new DatagramPacket(knock,knock.length,lan));
-                knockAt=now+120_000_000L;
+                if(!quick)socket.send(new DatagramPacket(knock,knock.length,external));
+                knockAt=now+(quick?35_000_000L:120_000_000L);
             }
             p.setLength(challenge.length);
             try{socket.receive(p);}catch(SocketTimeoutException timeout){continue;}

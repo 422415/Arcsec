@@ -66,7 +66,7 @@ internal sealed class DirectReceipts : IDisposable
                     return null;
                 }
                 direct!.Video = await DirectVideo.NegotiateAsync(write, direct.socket, direct.key, address, peer,
-                    DirectVideo.Endpoint(candidates.AsSpan(6)), stop, detailed);
+                    DirectVideo.Endpoint(candidates.AsSpan(6)), stop, detailed, tryIrohNext: detailed && retryCandidates is null);
                 if (direct.Video is null) return null;
             }
             else if (address is null)

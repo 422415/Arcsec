@@ -20,6 +20,12 @@ public readonly record struct VideoDelivery(FrameCodec Codec, TimeSpan WriteTime
     public bool DirectMedia { get; init; }
     public bool Scrolling { get; init; }
     public bool SharedPause { get; init; }
+
+    // Use the measured path. An Internet session can run entirely on home
+    // Wi-Fi, and the same phone can move back to cellular during a session.
+    internal bool FastFeedback => DirectMedia && ReceiptNumber != 0 && PendingFrames is >= 0 and <= 2 &&
+        BaselineReceiptTime is { TotalMilliseconds: <= 10 } && ReceiptTime is { TotalMilliseconds: <= 15 } &&
+        LatestReceiptTime is { TotalMilliseconds: <= 15 } && !WaitedForRoom && !SharedPause;
 }
 
 /// <summary>Adjusts encoding targets from delivery pressure without counting stationary content as low bandwidth.</summary>
@@ -49,7 +55,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
     public int FramesPerSecond { get; private set; } = profile.FramesPerSecond;
     public double BitrateMbps { get; private set; } = internet ? InternetStartupMbps : profile.Bitrate / 1_000_000;
     private long windowBytes, windowWireBytes;
-    private int scrollPictures;
+    private int scrollPictures, fastReceipts;
     private double windowSeconds, fullSizeMbps, overheadMbps;
     private bool onBackup, wasDirect;
     private double returnMbps;
@@ -92,13 +98,18 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
         bool preferMotion = fpsLimit >= 60 && delivery.Codec is FrameCodec.H264 or FrameCodec.Hevc420;
         double period = 1000.0 / FramesPerSecond;
         double write = delivery.WriteTime.TotalMilliseconds;
+        // Both local UDP and Internet datagrams use the packet pacer. Its
+        // measurement excludes scheduler overruns and time in socket writes.
+        if (delivery.DirectMedia) write = Math.Max(0, write - delivery.PacingTime.TotalMilliseconds);
+        if (framesMeasured == 0) fastReceipts = 0;
+        bool newReceipt = delivery.ReceiptNumber == 0 || delivery.ReceiptNumber != lastReceipt;
+        lastReceipt = delivery.ReceiptNumber;
+        if (newReceipt && delivery.FastFeedback && write < period * .5 &&
+            delivery.SendInterval.TotalMilliseconds is > 0 and <= 25) fastReceipts++;
         framesMeasured++;
         double receipt = delivery.ReceiptTime?.TotalMilliseconds ?? 0;
         if (internet && delivery.Codec is FrameCodec.H264 or FrameCodec.Hevc420)
         {
-            // Only discount deliberate waits. Keep scheduler overruns,
-            // blocked writes, receipt delay and a full send window visible.
-            if (delivery.DirectMedia) write = Math.Max(0, write - delivery.PacingTime.TotalMilliseconds);
             // Start a new budget at the first picture delivered on the relay.
             // Keep the encoder and its reference chain alive across transitions.
             bool fromDirect = wasDirect;
@@ -140,7 +151,6 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     if (CanAdjustBitrate) BitrateMbps = !settling && relayPictures < 60 && returnMbps > 0
                         ? returnMbps : Math.Min(BitrateMbps, InternetBitrateMbps);
                 }
-                lastReceipt = delivery.ReceiptNumber;
                 return;
             }
             if (onBackup) relayPictures++;
@@ -151,8 +161,6 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             // show up in many successive samples of the moving average.
             double sample = delivery.LatestReceiptTime?.TotalMilliseconds ?? receipt;
             double extra = sample - (delivery.BaselineReceiptTime?.TotalMilliseconds ?? sample);
-            bool newReceipt = delivery.ReceiptNumber == 0 || delivery.ReceiptNumber != lastReceipt;
-            lastReceipt = delivery.ReceiptNumber;
             bool directHevc = delivery.DirectMedia && delivery.Codec == FrameCodec.Hevc420 && fpsLimit >= 50;
             double outageFloor = directHevc && !ReducedResolution ? FullSizeHevcFloorMbps : 1;
             // At 60 fps two complete measurement windows cost 400 ms. When
@@ -375,15 +383,21 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 // Require fresh feedback and price the actual scroll cadence,
                 // including repairs. A short burst after a stall cannot qualify.
                 bool withinBudget = wireMbps >= scrollMbps && wireMbps <= Math.Min(BitrateMbps, scrollMbps * 1.2);
-                bool cleanSwipe = FramesPerSecond == 120 && !ReducedResolution && BitrateMbps < InternetBitrateMbps &&
+                bool steadySwipe = FramesPerSecond == 120 && !ReducedResolution &&
                     scrollMbps >= .75 && windowSeconds <= WindowSize / 45.0 && withinBudget && drained &&
                     clear >= 10 && clearReceipts >= 8 && blocked == 0 && !queueGrew && !clusteredOutage &&
                     backoffPictures == 0 && recentOutage == 0;
+                // A 4K swipe rarely consumes 65% of the full 120 fps budget.
+                // Allow small probes up to the Internet ceiling only with
+                // fresh low-delay acknowledgements throughout active motion.
+                bool fastSwipe = steadySwipe && fastReceipts >= 8 && delivery.FastFeedback && !recoveringHighRate;
+                bool cleanSwipe = steadySwipe && BitrateMbps < InternetBitrateMbps;
                 bool scrollProbe = cleanSwipe || (scrolling && scrollMbps >= 1 && withinBudget);
                 bool canProbe = restoring ? drained : starting && FramesPerSecond == fpsLimit
                     ? drained && ((measured && (busy || wireMbps >= 1)) || scrollProbe)
                     : scrolling && FramesPerSecond == fpsLimit ? drained && scrollProbe && scrollMbps >= BitrateMbps * .65
                     : busy || FramesPerSecond < fpsLimit;
+                if (fastSwipe) canProbe = true;
                 // After congestion at high rates, a large picture can look
                 // busy even while its packets are still draining. Require
                 // sustained delivery before probing above 5 Mb/s again.
@@ -439,10 +453,10 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     // Keep the same clear-route climb from 3 to 5 Mb/s, with
                     // a smaller change while the first HEVC frames settle.
                     bool halfStep = starting && delivery.Codec == FrameCodec.Hevc420 && fpsLimit >= 50;
-                    int probeWindows = highRateProbe ? 20 : !halfStep ? 10 : cleanSwipe ? 3 : 5;
+                    int probeWindows = highRateProbe ? 20 : fastSwipe ? 2 : !halfStep ? 10 : cleanSwipe ? 3 : 5;
                     if (stableWindows >= probeWindows + extraWindows)
                     {
-                        double step = highRateProbe || halfStep ? .5 : 1;
+                        double step = highRateProbe || (halfStep && !fastSwipe) ? .5 : 1;
                         BitrateMbps = Math.Min(12, BitrateMbps + (cautiousIncrease ? step / 2 : step));
                         if (highRateProbe) recoveringHighRate = false;
                         cautiousIncrease = clusteredOutage = false;
@@ -459,7 +473,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
         if (delivery.WaitedForRoom || write >= period || delivery.PendingFrames >= 9) blocked++;
         if (delivery.WaitedForRoom || write >= period * 0.55 || delivery.PendingFrames >= 7 || receipt >= Math.Max(65, period * 2.6))
             congested++;
-        else if (write < period * 0.20 && (delivery.PendingFrames is null or <= 4)
+        else if (write < period * (delivery.FastFeedback ? .5 : .20) && (delivery.PendingFrames is null or <= 4)
             && receipt < Math.Max(40, period * 1.8))
             clear++;
 
@@ -483,7 +497,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
         {
             congestedWindows = 0;
             stableWindows = clear >= 10 ? stableWindows + 1 : 0;
-            if (stableWindows >= 3)
+            if (stableWindows >= (fastReceipts >= 8 && blocked == 0 && delivery.FastFeedback ? 2 : 3))
             {
                 if (FramesPerSecond < fpsLimit)
                     FramesPerSecond = Math.Min(fpsLimit, FramesPerSecond + 3);
