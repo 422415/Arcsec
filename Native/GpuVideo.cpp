@@ -864,12 +864,16 @@ struct Encoder {
         TRY(sample->SetSampleDuration(duration));
         if (row) row->submit = EncoderTrace::Now();
         TRY(transform.codec->ProcessInput(transform.inputId, sample.Get(), 0));
-        // Use capture start, so conversion and encoding consume part of the
-        // slot. Keep sub-ms timer jitter on grid without banking idle credit.
+        // A late WGC callback or paced write should not shift every later
+        // slot. Recover up to a third of a slot on the next fresh surface,
+        // and discard any credit after a missed refresh or idle period.
         if (main420 && graphicsCapture && internet) {
-            if (start < nextScrollSlot || start - nextScrollSlot > std::chrono::milliseconds(1))
+            const auto period = std::chrono::nanoseconds(duration * 100);
+            if (start < nextScrollSlot || start - nextScrollSlot >= period)
                 nextScrollSlot = start;
-            nextScrollSlot += std::chrono::nanoseconds(duration * 100);
+            else
+                nextScrollSlot = std::max(nextScrollSlot, start - period / 3);
+            nextScrollSlot += period;
         }
         if (graphicsCapture || internet)
             lastGraphicsInput = std::chrono::steady_clock::now();

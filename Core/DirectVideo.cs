@@ -78,7 +78,8 @@ internal sealed class DirectVideo : IDisposable
     }
 
     internal static async Task<DirectVideo?> NegotiateAsync(Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> write, UdpClient socket,
-        byte[] feedbackKey, IPEndPoint? mapped, IPEndPoint peer, IPEndPoint? localPeer, CancellationToken stop, bool detailed)
+        byte[] feedbackKey, IPEndPoint? mapped, IPEndPoint peer, IPEndPoint? localPeer, CancellationToken stop, bool detailed,
+        bool tryIrohNext = false)
     {
         var offer = new byte[76];
         bool iroh = mapped is null;
@@ -108,9 +109,12 @@ internal sealed class DirectVideo : IDisposable
             try
             {
                 socket.Client.SendBufferSize = 1024 * 1024;
-                if (Endpoint(offer.AsSpan(6)).Port != 0)
-                    verdict = await CheckAsync(socket, localPeer!, feedbackKey, 2, stop);
-                if (verdict != 2)
+                bool shared = Endpoint(offer.AsSpan(6)).Port != 0;
+                if (shared)
+                    verdict = await CheckAsync(socket, localPeer!, feedbackKey, 2, stop, quick: tryIrohNext);
+                // With an authenticated iroh alternative, do not spend a
+                // second public NAT loopback timeout on the same router.
+                if (verdict != 2 && !(shared && tryIrohNext))
                     verdict = await CheckAsync(socket, peer, feedbackKey, iroh ? (byte)3 : (byte)1, stop);
             }
             catch (SocketException) { verdict = 0x88; }
@@ -123,7 +127,8 @@ internal sealed class DirectVideo : IDisposable
 
     // Only a valid reply from the challenged endpoint can start video.
     // A signed knock alone never authorizes a destination.
-    private static async Task<byte> CheckAsync(UdpClient socket, IPEndPoint peer, byte[] key, byte route, CancellationToken stop)
+    private static async Task<byte> CheckAsync(UdpClient socket, IPEndPoint peer, byte[] key, byte route, CancellationToken stop,
+        bool quick = false)
     {
         byte[] challenge = new byte[48];
         byte[] knock = new byte[36];
@@ -141,10 +146,10 @@ internal sealed class DirectVideo : IDisposable
             HMACSHA256.HashData(key, expected.AsSpan(0, 17), expected.AsSpan(17));
         }
         NewChallenge();
-        for (int attempt = 0; attempt < 5; attempt++)
+        for (int attempt = 0; attempt < (quick ? 3 : 5); attempt++)
         {
             using var timer = CancellationTokenSource.CreateLinkedTokenSource(stop);
-            timer.CancelAfter(140);
+            timer.CancelAfter(quick ? 50 : 140);
             try
             {
                 await socket.SendAsync(challenge, peer, timer.Token);
@@ -226,7 +231,8 @@ internal sealed class DirectVideo : IDisposable
 
         internal PacketPacer(int packets, int fps, bool opening = false, int wireBytes = 0, double targetMbps = 0,
             bool independent = false, bool warmingUp = false, int credit = 0, bool drainingHevc = false,
-            bool returningHevc = false, bool steadyHevc = false, bool recoveredHevc = false, bool stallKey = false)
+            bool returningHevc = false, bool steadyHevc = false, bool recoveredHevc = false, bool stallKey = false,
+            bool fastScroll = false)
         {
             const long maxSpan = 80 * TimeSpan.TicksPerMillisecond;
             int intervals = Math.Max(1, packets - 1);
@@ -288,6 +294,14 @@ internal sealed class DirectVideo : IDisposable
                     // a third of its wire time without adding a two-frame wait.
                     if (recovered)
                         shaped = Math.Min(shaped, Math.Max(period, wireTime / 3));
+                    // A sharp change in text can exceed the average bitrate
+                    // by several frames. On a drained, low-RTT swipe, let
+                    // that delta use one slot or the full 4K wire budget.
+                    if (fastScroll && !independent && !warmingUp && !returningHevc)
+                    {
+                        long burst = (long)wireBytes * 8 * TimeSpan.TicksPerMicrosecond / VideoAdaptation.MaximumBitrateMbps;
+                        shaped = Math.Min(shaped, Math.Max(period, burst));
+                    }
                     // A stall probe precedes fresh feedback. Limit acceleration
                     // to 1.5x for small keys and retain two periods of spacing
                     // whenever the normal write would take that long.
@@ -364,7 +378,7 @@ internal sealed class DirectVideo : IDisposable
         Func<TimeSpan, CancellationToken, ValueTask>? waitForFrame = null, uint pending = 0,
         double targetMbps = 0, bool independent = false, bool hevc = false, VideoDelivery previous = default,
         bool recentProgress = false, bool returning = false, bool afterStall = false, bool stallKey = false,
-        Action? submitScrollFrame = null)
+        Action? submitScrollFrame = null, bool fastScroll = false)
     {
         uint id = checked(++last);
         if (independent) lastIndependent = id;
@@ -404,6 +418,8 @@ internal sealed class DirectVideo : IDisposable
                 wireBytes: frame.WireBytes, targetMbps: targetMbps, independent: independent,
                 warmingUp: hevc && fps >= 50 && id <= fps, credit: credit,
                 drainingHevc: draining, stallKey: stallKey,
+                fastScroll: fastScroll && hevc && fps == 120 && recentProgress && pending <= 2 &&
+                    id > protectThrough && id > gapThrough,
                 returningHevc: hevc && returning && pending == 0, steadyHevc: timely && recentProgress,
                 recoveredHevc: hevc && afterStall && recentProgress &&
                     (pending == 0 || (targetMbps >= 2 && pending <= 2)));
@@ -429,7 +445,7 @@ internal sealed class DirectVideo : IDisposable
                     // until the normal ACK gate opens. Keep the packet deadline.
                     if (submitScrollFrame != null && i == parts + stripes - 1 && fps == 120 &&
                         hevc && !independent && !returning && recentProgress && pending <= 5 &&
-                        delay.TotalMilliseconds is >= .5 and <= 5)
+                        delay.TotalMilliseconds >= (fastScroll ? .3 : .5) && delay.TotalMilliseconds <= 5)
                     {
                         var due = elapsed + delay;
                         submitScrollFrame();

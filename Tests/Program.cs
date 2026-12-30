@@ -1055,6 +1055,10 @@ using Arcsec;
     elapsed = TimeSpan.Zero;
     for (int i = 1; i < 171; i++) elapsed += opening.NextDelay(elapsed);
     Check(elapsed.TotalMilliseconds is >= 79 and <= 80, "pace the first desktop picture separately from normal motion");
+    var swipeBurst = new DirectVideo.PacketPacer(36, 120, wireBytes: 42_157, targetMbps: 3, fastScroll: true);
+    elapsed = TimeSpan.Zero;
+    for (int i = 1; i < 36; ++i) elapsed += swipeBurst.NextDelay(elapsed);
+    Check(elapsed.TotalMilliseconds is > 9 and < 10, "spread a healthy 4K scroll burst without blocking capture for 80 ms");
     foreach (var (mbps, spanMs) in new[] { (3, 80.0), (8, 42.157) })
     {
         var refresh = new DirectVideo.PacketPacer(36, 60, wireBytes: 42_157, targetMbps: mbps, independent: true);
@@ -1188,7 +1192,8 @@ Check(Session.DeliveryBudgetFull(false, 150, 3, 110, 40_000) &&
     Session.DeliveryBudgetFull(false, 150, 3, 200, 5_000), "bound relay backlog even on slow routes");
 var hevcTrial = new VideoAdaptation(VideoProfile.Choices[4], internet: true);
 var hevcMotion = scroll with { Codec = FrameCodec.Hevc420 };
-var scroll120 = new VideoAdaptation(VideoProfile.AndroidChoices.Single(p => p.Height == 2160 && p.FramesPerSecond == 120), internet: true);
+var swipeProfile = VideoProfile.AndroidChoices.Single(p => p.Height == 2160 && p.FramesPerSecond == 120);
+var scroll120 = new VideoAdaptation(swipeProfile, internet: true);
 var steadySwipe = hevcMotion with { PictureBytes = 5000, WireBytes = 5400,
     SendInterval = TimeSpan.FromMilliseconds(30), Scrolling = true };
 for (uint i = 1; i <= 180; ++i)
@@ -1197,9 +1202,26 @@ for (uint i = 1; i <= 180; ++i)
 Check(scroll120.BitrateMbps == 3, "stale ACKs, repair overhead and sparse desktop changes cannot earn scroll probes");
 for (uint i = 181; i <= 420; ++i) scroll120.Observe(steadySwipe with { ReceiptNumber = i });
 Check(scroll120.BitrateMbps == 5 && scroll120.FramesPerSecond == 120, "clean 33 fps 4K scrolling restores quality at a 120 fps cap");
-var recoveringSwipe = new VideoAdaptation(VideoProfile.AndroidChoices.Single(p => p.Height == 2160 && p.FramesPerSecond == 120), internet: true);
+var recoveringSwipe = new VideoAdaptation(swipeProfile, internet: true);
 recoveringSwipe.EncoderStarted(1.75, true);
 var lightSwipe = steadySwipe with { PictureBytes = 1450, WireBytes = 1580, SendInterval = TimeSpan.FromMilliseconds(13) };
+{
+    var wifiSwipe = lightSwipe with { WriteTime = TimeSpan.FromMilliseconds(7), PacingTime = TimeSpan.FromMilliseconds(6),
+        PendingFrames = 1, ReceiptTime = TimeSpan.FromMilliseconds(7), LatestReceiptTime = TimeSpan.FromMilliseconds(7),
+        BaselineReceiptTime = TimeSpan.FromMilliseconds(5) };
+    var localAuto = new VideoAdaptation(swipeProfile);
+    for (uint i = 1; i <= 48; i++) localAuto.Observe(wifiSwipe with { ReceiptNumber = i });
+    Check(localAuto.BitrateMbps == 36, "paid UDP spacing does not collapse LAN quality");
+    for (uint i = 49; i <= 60; i++) localAuto.Observe(wifiSwipe with { ReceiptNumber = i, WriteTime = TimeSpan.FromMilliseconds(16) });
+    Check(localAuto.BitrateMbps == 27, "actual LAN writer stalls still reduce quality");
+    for (uint i = 61; i <= 84; i++) localAuto.Observe(wifiSwipe with { ReceiptNumber = i });
+    Check(localAuto.BitrateMbps == 30, "restore local bitrate after two healthy windows");
+    var wifiInternet = new VideoAdaptation(swipeProfile, internet: true);
+    for (uint i = 1; i <= 96; i++) wifiInternet.Observe(wifiSwipe with { ReceiptNumber = 1 });
+    Check(wifiInternet.BitrateMbps == 3, "one fast receipt cannot establish home Wi-Fi capacity");
+    for (uint i = 2; i <= 97; i++) wifiInternet.Observe(wifiSwipe with { ReceiptNumber = i });
+    Check(wifiInternet.BitrateMbps == 7, "low-delay Internet datagrams can climb past 5 Mbps during 4K swipes");
+}
 for (uint i = 1; i <= 24; ++i) recoveringSwipe.Observe(lightSwipe with { ReceiptNumber = i });
 Check(recoveringSwipe.BitrateMbps == 2, "fresh 4K swipe receipts can restore the emergency rate in two windows");
 for (uint i = 25; i <= 108; ++i) recoveringSwipe.Observe(lightSwipe with { ReceiptNumber = i });

@@ -266,8 +266,9 @@ final class LanSession implements Closeable {
         if(internet && tryDirectVideo){
             step("Checking direct video route");
             tls.setSoTimeout(6500);
-            DirectVideo path=DirectVideo.open(in,out,allowLocalVideo,log);
-            if(path==null && (sourceTiming || "arcsec-media/1".equals(protocol))){
+            boolean tryIroh=sourceTiming || "arcsec-media/1".equals(protocol);
+            DirectVideo path=DirectVideo.open(in,out,allowLocalVideo,tryIroh,log);
+            if(path==null && tryIroh){
                 log.event("Checking iroh video datagrams");
                 path=DirectVideo.openIroh(in,out,socket,log);
             }

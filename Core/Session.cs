@@ -1570,6 +1570,8 @@ public static class Session
                 paced = await udp.SendAsync(header.AsMemory(0, headerLength), data, rate, write.Token, waitForFrame,
                     pending, encoded.TargetMbps, independent, hevc: encoded.Codec == FrameCodec.Hevc420,
                     recentProgress: receipts.RecentProgress, returning: resuming, stallKey: stallKey,
+                    fastScroll: (encoded.SourceCounts >> 63) != 0 && previous.FastFeedback && !resuming &&
+                        now - beforeRoom < interval / 2 && sendInterval.TotalMilliseconds <= 50,
                     submitScrollFrame: (encoded.SourceCounts >> 63) != 0 && now - beforeRoom < interval / 2
                         ? receipts.SubmitScrollFrame : null,
                     afterStall: !resuming && now - beforeRoom >= interval / 2 && sendInterval.TotalMilliseconds >= 50,
