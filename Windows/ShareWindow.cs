@@ -628,6 +628,7 @@ internal sealed partial class ShareWindow : Form
                 confirmUnchanged: capture.ConfirmUnchanged, stillText: capture.StillText, internet: internet,
                 requestKeyFrame: capture.RequestKeyFrame, stageLatest: internet ? capture.StageLatest : null,
                 readCaret: input.ReadCaret, acceptedClient: accepted, internetTicket: internetTicket, savedLanPrefix: savedLanPrefix,
+                skippedIdle: () => capture.SkippedIdle,
                 setAndroidVideo: (height60, height120, targetHeight, targetFps) =>
                     capture.SetAndroidVideo((phone ?? profile).ForAndroid(height60, height120,
                         targetHeight, targetFps, limitToProfile: phone is not null), phoneAdaptive));

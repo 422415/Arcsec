@@ -71,6 +71,9 @@ public static class Session
     // Android never requests the HEVC 4:4:4 desktop text layer. Its opt-in
     // caret occupies the same four bytes, after the pointer and before timing.
     private const uint CaretMask = MixedTextMask;
+    // Android only uses AVC or HEVC 4:2:0. With AcceptActivity the 4:4:4
+    // bit announces one extra byte after timing, including on cached copies.
+    private const uint ActivityMask = Hevc444Mask;
     public const int MaximumScroll = 64 * 1024;
     public const int MaximumMixedText = 272 * 1024;
     public const int MaximumStillText = 512 * 1024;
@@ -94,7 +97,8 @@ public static class Session
         Action? allowLargeHevc444 = null, NearbyPairing? nearby = null, Action<bool>? setHevc420 = null,
         bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null,
         Func<FramePointer?>? readCaret = null, TcpClient? acceptedClient = null, byte[]? internetTicket = null,
-        Action<int, int, int, int>? setAndroidVideo = null, int savedLanPrefix = 0)
+        Action<int, int, int, int>? setAndroidVideo = null, int savedLanPrefix = 0,
+        Func<bool>? skippedIdle = null)
     {
         bool internetInvite = invitation is { IsInternet: true };
         if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
@@ -229,7 +233,8 @@ public static class Session
                 ? new DirectRetry((bound.Address, peer))
                 : directVideo && direct is null ? new DirectRetry() : null;
             var receipts = new VideoReceipts(internet, direct?.Video) {
-                Retry = retry, RequestKeyFrame = requestKeyFrame, StageLatest = stageLatest, ReadCaret = readCaret
+                Retry = retry, RequestKeyFrame = requestKeyFrame, StageLatest = stageLatest, ReadCaret = readCaret,
+                SkippedIdle = skippedIdle
             };
             async Task Receive(CancellationToken token)
             {
@@ -311,6 +316,14 @@ public static class Session
         public readonly TaskCompletionSource PathTiming = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public volatile bool DeliveryTimingRequested;
         public volatile bool WaitReasonRequested;
+        public volatile bool ActivityRequested;
+        public Func<bool>? SkippedIdle { get; init; }
+        private long lastIdle;
+
+        public void SuppressedRepeat()
+        {
+            lock (sync) lastIdle = Stopwatch.GetTimestamp();
+        }
         // Only the direct route has two possible TLS writers. UDP sends and
         // receipt processing never wait for the sampler.
         public readonly SemaphoreSlim RelayWriter = new(1, 1);
@@ -326,17 +339,24 @@ public static class Session
         {
             await PathTiming.Task.WaitAsync(stop);
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
-            var pulse = new byte[12];
-            BinaryPrimitives.WriteInt32BigEndian(pulse.AsSpan(4), -4);
+            var pulse = new byte[16];
             while (await timer.WaitForNextTickAsync(stop))
             {
                 if (!RelayWriter.Wait(0)) continue;
                 try
                 {
+                    uint idleAfter;
                     lock (sync)
+                    {
                         if (Video is null || returnPending || resumeAt != 0 || repairAt != 0) continue;
+                        // Never carry an old observation across a send or an
+                        // encoder/credit stall. Keep the original probe cadence.
+                        idleAfter = lastIdle != 0 && Stopwatch.GetElapsedTime(lastIdle).TotalMilliseconds <= 45 ? sent : 0;
+                    }
+                    BinaryPrimitives.WriteInt32BigEndian(pulse.AsSpan(4), idleAfter == 0 ? -4 : -5);
                     BinaryPrimitives.WriteInt32BigEndian(pulse.AsSpan(8), Environment.TickCount);
-                    await tls.WriteAsync(pulse, stop);
+                    BinaryPrimitives.WriteUInt32BigEndian(pulse.AsSpan(12), idleAfter);
+                    await tls.WriteAsync(pulse.AsMemory(0, idleAfter == 0 ? 12 : 16), stop);
                 }
                 finally { RelayWriter.Release(); }
             }
@@ -1161,6 +1181,7 @@ public static class Session
                 displayReceipt = 0;
                 detailRequested = detailAttempted = false;
                 uint pending = Pending;
+                lastIdle = 0;
                 timestamps[++sent % History] = began;
                 lastWasStallKey = stallKey;
                 return pending;
@@ -1238,8 +1259,9 @@ public static class Session
         Action<VideoDelivery>? videoDelivery, Func<TimeSpan, CancellationToken, ValueTask>? waitForFrame,
         Func<CancellationToken, ValueTask<bool>>? waitForSource, Func<bool>? confirmUnchanged, Func<Task<ReadOnlyMemory<byte>>>? stillText, CancellationToken stop)
     {
-        var header = new byte[HeaderSize + PointerSize + PointerSize + 12 + 8 + 8];
+        var header = new byte[HeaderSize + PointerSize + PointerSize + 12 + 8 + 8 + 1];
         long previousSend = 0;
+        double suppressedMs = 0;
         VideoDelivery previous = default;
         static ushort Tenths(TimeSpan duration) => (ushort)Math.Clamp(duration.Ticks / 1000, 0, ushort.MaxValue);
         // SIO_TCP_INFO v0 exposes the unacknowledged byte count at offset 28.
@@ -1361,7 +1383,16 @@ public static class Session
             var frame = recovery ?? capture();
             stop.ThrowIfCancellationRequested();
             if (frame is not { } encoded)
+            {
+                if (previousSend != 0 && receipts.ActivityRequested && receipts.SkippedIdle?.Invoke() == true)
+                {
+                    // Account only for capture slots deliberately skipped. A
+                    // slow write, missing ACK or encoder wait earns no credit.
+                    suppressedMs = Math.Min(180, suppressedMs + 1000.0 / rate);
+                    receipts.SuppressedRepeat();
+                }
                 continue;
+            }
             var data = encoded.Data;
             if (data.IsEmpty || data.Length > MaximumFrame)
                 throw new InvalidDataException("The host could not encode a frame within the size limit.");
@@ -1446,7 +1477,14 @@ public static class Session
                         headerLength += 8;
                     }
                 }
+                if (receipts.ActivityRequested && receipts.SkippedIdle is not null &&
+                    encoded.Codec is FrameCodec.Hevc420 or FrameCodec.H264)
+                {
+                    flags |= ActivityMask;
+                    header[headerLength++] = (byte)Math.Round(Math.Min(suppressedMs, sendInterval.TotalMilliseconds));
+                }
             }
+            suppressedMs = 0;
             receipts.RoomTime = receipts.SwitchTime = TimeSpan.Zero;
             bool stallKey = independent && encoded.Codec == FrameCodec.Hevc420 &&
                 receipts.LastRoomExit == VideoReceipts.RoomExit.StallProbe;
@@ -1529,7 +1567,7 @@ public static class Session
     {
         var packet = new byte[RemoteInput.WireSize];
         var meter = Stopwatch.StartNew();
-        int count = 0;
+        int count = 0, arrivals = 0;
         uint nextRelayCache = 0;
         RemoteInput androidTarget = default;
         try
@@ -1539,12 +1577,16 @@ public static class Session
                 int bytes = await tls.ReadAtLeastAsync(packet, packet.Length, throwOnEndOfStream: false, stop);
                 if (bytes == 0) return; // The viewer disconnected between complete input records.
                 if (bytes != packet.Length) throw new EndOfStreamException("Truncated input record.");
-                if (meter.Elapsed >= TimeSpan.FromSeconds(1)) { count = 0; meter.Restart(); }
-                if (++count > 256)
-                    throw new InvalidDataException("The viewer exceeded the session input rate.");
                 stop.ThrowIfCancellationRequested();
                 var permission = BinaryPrimitives.ReadUInt64BigEndian(packet);
                 var input = RemoteInput.Read(packet);
+                // Relay video adds a TLS arrival per picture. At 120 Hz those
+                // plus 40 decoder receipts and 120 wheel samples exceed 256.
+                // Bound arrivals separately and keep the control limit intact.
+                if (meter.Elapsed >= TimeSpan.FromSeconds(1)) { count = arrivals = 0; meter.Restart(); }
+                bool arrival = input.Kind == InputKind.VideoArrived && permission == 0;
+                if ((arrival ? ++arrivals : ++count) > 256)
+                    throw new InvalidDataException("The viewer exceeded the session input rate.");
                 // Only a consecutive, authenticated pair can change replay.
                 // A cache hint never grants credit for a missing reference.
                 uint cache = nextRelayCache;
@@ -1562,7 +1604,7 @@ public static class Session
                     or InputKind.AcceptRelayRefresh or InputKind.AcceptPathTiming or InputKind.AcceptDeliveryTiming or InputKind.AcceptWaitReason
                     or InputKind.RetryCandidate1 or InputKind.RetryCandidate2 or InputKind.RetryCandidate3
                     or InputKind.DisplayedFrame or InputKind.LocalCursor or InputKind.TrackCaret or InputKind.AndroidVideo
-                    or InputKind.AndroidTarget or InputKind.RequestStillText)
+                    or InputKind.AndroidTarget or InputKind.AcceptActivity or InputKind.RequestStillText)
                 {
                     if (permission == 0 && input.IsValid)
                     {
@@ -1586,6 +1628,8 @@ public static class Session
                             receipts.DeliveryTimingRequested = true;
                         else if (input.Kind == InputKind.AcceptWaitReason)
                             receipts.WaitReasonRequested = true;
+                        else if (input.Kind == InputKind.AcceptActivity)
+                            receipts.ActivityRequested = true;
                         else if (input.Kind == InputKind.AcceptXor12)
                             receipts.EnableParity();
                         else if (input.Kind is >= InputKind.RetryCandidate1 and <= InputKind.RetryCandidate3)

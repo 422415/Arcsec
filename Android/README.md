@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.62.1 viewer with the Windows 0.72.1 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.63.0 viewer with the Windows 0.73.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.62.1 over versions 0.1.1 through 0.62.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.63.0 over versions 0.1.1 through 0.62.1 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -109,6 +109,8 @@ The overlay shows stream dimensions, submitted fps, MediaCodec Surface callbacks
 To share a screenshot of the desktop or Stats, enable **Allow screenshots** under **Settings → Privacy** before connecting. This also allows capture of private content on the remote desktop. Turn it off after use. Setup and pairing screens stay protected.
 
 ## Copying a log
+
+With Windows 0.73.0, **Motion** shows the session's rendered frame rate outside confirmed desktop pauses. Windows reports when it skips unchanged pictures. After at least 75 ms of skipped capture slots, the viewer excludes the idle interval and its refresh from the motion rate. Delays of 50 ms or more beyond the expected refresh still count as stalls. **Surface fps** includes idle time. Both measurements use Android's display callbacks.
 
 During a session, choose **Show stats** and then **Copy logs** on the toolbar. After a disconnect or failed attempt, use **Settings → Copy connection details**. Copy before trying another connection. Only the latest attempt is kept in memory, and closing the app process clears it.
 

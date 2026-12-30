@@ -37,7 +37,8 @@ public final class DesktopControlsTest {
         g.beginTap(145,204,8,950);
         check(g.mode==TAP);
         g.begin(100,200,0,7,TAP);
-        check(g.move(104,156,false)==SCROLL && g.wheel(156)==-120);
+        check(g.move(104,190,false)==SCROLL && g.wheel(190)==-30);
+        check(g.wheel(189)==0 && g.wheel(156)==-90);
         check(g.wheel(127)==-120 && g.wheel(164)==120);
         g.pair(104,164,105,244,7);
         check(g.mode==SCROLL && g.wheel(204)==0 && g.wheel(240)==120);
@@ -64,7 +65,7 @@ public final class DesktopControlsTest {
         g.pair(100,120,100,200,7);
         check(g.movePair(100,100,100,200)==TWO);
         check(g.movePair(100,84,100,192)==SCROLL);
-        check(g.movePair(100,28,100,192)==SCROLL && g.wheel(110)==-120);
+        check(g.movePair(100,28,100,192)==SCROLL && g.wheel(110)==-150);
         g.lift(100,28);
         check(g.move(100,10,true)==IDLE);
         g.begin(60,200,0,7,TAP);
@@ -112,7 +113,7 @@ public final class DesktopControlsTest {
                 field(session,"remoteGrant").setLong(session,7);
                 session.submitted(7,System.nanoTime());
                 input.keys(7,ALT|9);
-                input.wheel(7,-120);
+                input.wheel(7,-30);
                 writer.submit(()->{}).get(2,TimeUnit.SECONDS);
                 check(bytes.writes==2); // Alt+Tab together, then wheel.
                 session.submitted(7,System.nanoTime()-1_000_000_000L);
@@ -123,7 +124,7 @@ public final class DesktopControlsTest {
                 for(int code:new int[]{18,9,-9,-18}){
                     check(b.getLong()==7 && b.get()==(code>0?9:10) && b.getInt()==Math.abs(code)<<16);
                 }
-                check(b.getLong()==7 && b.get()==8 && b.getInt()==(-120<<16));
+                check(b.getLong()==7 && b.get()==8 && b.getInt()==(-30<<16));
                 check(!b.hasRemaining());
                 session.receipt(3);
                 field(session,"lastReceipt").setLong(session,System.nanoTime()-180_000_000L);

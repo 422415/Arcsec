@@ -110,9 +110,10 @@ final class DesktopGesture {
     }
 
     int wheel(float py){
-        // Swipe up to read further down the page. Keep fractional movement between events.
-        int ticks=(int)((py-wheelY)/step);
-        wheelY+=ticks*step;
-        return ticks*120;
+        // Send quarter detents to smooth-scrolling apps. Windows apps that
+        // accumulate deltas still get one full 120-unit step per 36 dp.
+        int quarters=(int)((py-wheelY)*4/step);
+        wheelY+=quarters*step/4;
+        return quarters*30;
     }
 }

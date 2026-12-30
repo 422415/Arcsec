@@ -12,7 +12,7 @@ public enum InputKind : byte
     DisplayedFrame, LocalCursor, RequestStillText, AcceptLargeHevc444, AcceptMixedText, AcceptLargeMixedText,
     AcceptScroll, RequestFrameTiming, AcceptHevc420, ResumeRelay, AcceptXor12, ResumeUdp, VideoArrived,
     RetryCandidate1, RetryCandidate2, RetryCandidate3, RelayRepair, AcceptRelayWindow, RelayCache, AcceptRelayRefresh,
-    AcceptPathTiming, AcceptDeliveryTiming, AcceptWaitReason, TrackCaret, AndroidVideo, AndroidTarget
+    AcceptPathTiming, AcceptDeliveryTiming, AcceptWaitReason, TrackCaret, AndroidVideo, AndroidTarget, AcceptActivity
 }
 
 public readonly record struct RemoteInput(InputKind Kind, ushort A = 0, ushort B = 0)
@@ -34,7 +34,7 @@ public readonly record struct RemoteInput(InputKind Kind, ushort A = 0, ushort B
             or InputKind.AcceptScroll or InputKind.RequestH264 or InputKind.RequestFrameTiming
             or InputKind.AcceptHevc420 or InputKind.AcceptXor12 or InputKind.AcceptRelayWindow
             or InputKind.AcceptRelayRefresh or InputKind.AcceptPathTiming or InputKind.AcceptDeliveryTiming
-            or InputKind.AcceptWaitReason => A == 0 && B == 0,
+            or InputKind.AcceptWaitReason or InputKind.AcceptActivity => A == 0 && B == 0,
         InputKind.VideoReceived or InputKind.DisplayedFrame or InputKind.RequestStillText or InputKind.ResumeRelay
             or InputKind.ResumeUdp or InputKind.VideoArrived => ReceivedFrameCount != 0,
         InputKind.LocalCursor or InputKind.TrackCaret => A <= 1 && B == 0,

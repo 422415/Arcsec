@@ -17,6 +17,11 @@ final class Diagnostics {
     private final int[] renderMs=new int[501];
     private int renders,renderStalls,renderLongStalls,at60,at120;
     private long firstRender,lastRender,lastPts,renderGap,refresh;
+    private record Pause(long arrived,long duration) {}
+    private final ArrayDeque<Pause> pauses=new ArrayDeque<>();
+    private boolean hasActivity;
+    private int idleIntervals,motionStalls,motionLongStalls;
+    private long idleTime,motionGap;
     private int udpPictures,repairRounds,recovered,receiptRepeats,gaps50,gaps100;
     private int wholeRequests,copyRequests,copyWins,copyDeferrals;
     private int aheadRequests,aheadReady;
@@ -51,6 +56,7 @@ final class Diagnostics {
 
     // Compare elapsed times only. The two clocks have unrelated epochs.
     private int relaySamples,udpSamples,firstTick,lastTick,timelyRun;
+    private int idlePicture;
     private long relayPulse,udpPulse,udpRtt=-1,minTransit,lastTimely;
     private long priorRelayPulse,priorUdpPulse,priorUdpRtt=-1;
     private long quietFrom,quietTo,udpQuietFrom,udpQuietTo;
@@ -62,10 +68,12 @@ final class Diagnostics {
         int id,keyBytes,skips;
         boolean relay,direct;
         byte[] host;
-        long arrived,gap,age,after=-1,rtt,render=-1;
+        long arrived,gap,age,after=-1,rtt,render=-1,idle;
     }
 
-    synchronized void relayPulse(int tick,long now){
+    void relayPulse(int tick,long now){relayPulse(tick,now,0);}
+
+    synchronized void relayPulse(int tick,long now,int idleAfter){
         if(relaySamples++==0){firstTick=tick;minTransit=now;}
         long transit=now-(tick-firstTick)*1_000_000L;
         int spacing=tick-lastTick;
@@ -74,6 +82,7 @@ final class Diagnostics {
         // Let a sustained path change move the transit floor by up to
         // 2 ms per second of paced probes. Silence and flushed trains earn nothing.
         minTransit=Math.min(transit,minTransit+(paced?spacing*2_000L:0));
+        idlePicture=transit-minTransit<=40_000_000L?idleAfter:0;
         // Require a probe actually delayed in flight. A host that simply
         // skipped probes while writing a copy provides no such evidence.
         if(relaySamples>1 && now-relayPulse>=100_000_000L && transit-minTransit>=75_000_000L){
@@ -92,6 +101,10 @@ final class Diagnostics {
         priorRelayPulse=relayPulse;
         relayPulse=now;
         for(Gap g:pathGaps)if(!g.relay && g.after<0 && now>=g.arrived)g.after=now-g.arrived;
+    }
+
+    synchronized boolean idleAfter(int picture,long now){
+        return picture>0 && picture==idlePicture && now>=relayPulse && now-relayPulse<=80_000_000L;
     }
 
     synchronized void udpPulse(long now,long roundTrip){
@@ -142,7 +155,7 @@ final class Diagnostics {
         // UDP can resume a few frames before the delayed TLS pulse. Save
         // the kernel interval briefly and flag the next receipt once, without
         // waiting for a probe or inferring a shared outage from silence alone.
-        if(t.kernelGap>=100_000_000L){
+        if(t.kernelGap-idleAt(now)>=100_000_000L){
             udpQuietFrom=Math.max(lastReceive,t.kernelGapEnd-t.kernelGap);
             udpQuietTo=t.kernelGapEnd;
         }else if(now-udpQuietTo>65_000_000L)return false;
@@ -177,9 +190,11 @@ final class Diagnostics {
             else if(pulse>lastReceive)gapsWithPulse++;
             else gapsWithoutPulse++;
         }
-        if(gap>=50_000_000L || relay!=wasRelay || ms(timing,4)>=50 || ms(timing,12)>=50 ||
+        long idle=idleAt(now);
+        if(gap-idle>=50_000_000L || relay!=wasRelay || ms(timing,4)-idle*1e-6>=50 || ms(timing,12)>=50 ||
                 ms(timing,14)>=10 || ms(timing,16)>0 || ms(timing,18)>=10){
             var g=new Gap();
+            g.idle=idle;
             g.id=id;g.arrived=now;g.gap=gap;g.host=java.util.Arrays.copyOf(timing,delivery?28:20);g.keyBytes=keyBytes;
             g.direct=direct;g.relay=wasRelay;g.age=pulse==0?-1:now-pulse;
             g.after=after;
@@ -189,7 +204,8 @@ final class Diagnostics {
             // still update the worst early pictures when the tail moves on.
             if(pathGaps.size()>RECENT+WORST){
                 int smallest=0;
-                for(int i=1;i<=WORST;i++)if(pathGaps.get(i).gap<pathGaps.get(smallest).gap)smallest=i;
+                for(int i=1;i<=WORST;i++)
+                    if(pathGaps.get(i).gap-pathGaps.get(i).idle<pathGaps.get(smallest).gap-pathGaps.get(smallest).idle)smallest=i;
                 pathGaps.remove(smallest);
             }
         }
@@ -205,7 +221,7 @@ final class Diagnostics {
         if(pathGaps.isEmpty())return;
         out.append("Worst 6 earlier and last 16 stalls or route changes (ms, skips in next 12 pictures)\n")
            .append("Room includes ACK-ended waits and wake delay. Staging overlaps room. Writer gate can overlap queue, switch or previous write.\n")
-           .append("#frame sec video gap render probe age after udpRTT send room copy switch queued prevWrite keyBytes skips capture encode fps Mbps pending prevAck ackWait wake stage gate lastWake\n");
+           .append("#frame sec video gap render probe age after udpRTT send room copy switch queued prevWrite keyBytes skips capture encode fps Mbps pending prevAck ackWait wake stage gate lastWake idleMs\n");
         for(Gap g:pathGaps){
             out.append(String.format(Locale.US,
                 "#%d %.3f %s %.1f %s %s %s %s %s %.1f %.1f %.1f %.1f %.1f %.1f %d %d %.1f %.1f %d %.2f %d %d",
@@ -216,7 +232,7 @@ final class Diagnostics {
             if(g.host.length==28)out.append(String.format(Locale.US," %.1f %.1f %.1f %.1f %s",
                 ms(g.host,20),ms(g.host,22),ms(g.host,24),ms(g.host,26),ROOM_EXIT[(g.host[10]&255)>>>5]));
             else out.append(" - - - - -");
-            out.append('\n');
+            out.append(' ').append(Math.round(g.idle*1e-6)).append('\n');
         }
     }
 
@@ -344,6 +360,31 @@ final class Diagnostics {
 
     synchronized int renderCount(){return renders;}
 
+    // A shorter run of repeats can be ordinary scrolling at a lower source
+    // rate. Only remove sustained, confirmed pauses, never a long gap alone.
+    synchronized void activity(long arrived,int skippedMs,byte[] timing){
+        hasActivity=true;
+        if(skippedMs<75 || lastReceive==0)return;
+        int fps=timing[8]&127;
+        double expected=Math.min(ms(timing,4),Math.min(180,skippedMs)+1000.0/Math.max(30,fps));
+        if(pauses.size()==32)pauses.removeFirst();
+        pauses.addLast(new Pause(arrived,Math.round(expected*1e6)));
+    }
+
+    private long idleAt(long now){
+        var p=pauses.peekLast();
+        return p!=null && p.arrived==now?p.duration:0;
+    }
+
+    synchronized String motionStats(){
+        if(!hasActivity)return "";
+        int intervals=renders-1-idleIntervals;
+        long active=lastRender-firstRender-idleTime;
+        return intervals>0 && active>0
+                ?String.format(Locale.US,"Motion %.2f fps · %d idle intervals",intervals*1e9/active,idleIntervals)
+                :"Waiting for motion";
+    }
+
     synchronized void rendered(long ptsUs,long ns,long refreshPeriod){
         if(ended!=0 || ptsUs==Long.MAX_VALUE || ns<ptsUs*1000 ||
                 (renders>0 && (ptsUs<=lastPts || ns<lastRender)))return;
@@ -356,6 +397,11 @@ final class Diagnostics {
             for(Handoff item:handoffs)
                 if(item.key!=0 && item.keyPts==ptsUs)item.keyRender=ns-item.traffic;
         }
+        // Match receipt timestamps to Surface callbacks, including skipped
+        // output and callbacks delivered after the next picture was received.
+        long pause=0;
+        while(!pauses.isEmpty() && pauses.peekFirst().arrived/1000<=ptsUs)
+            pause+=pauses.removeFirst().duration;
         if(renders==0)firstRender=ns;
         else{
             long gap=ns-lastRender;
@@ -363,6 +409,18 @@ final class Diagnostics {
             if(gap>=50_000_000L)renderStalls++;
             if(gap>=100_000_000L)renderLongStalls++;
             renderGap=Math.max(renderGap,gap);
+            if(pause>0){
+                idleIntervals++;
+                // A late heartbeat can still contain a real stall. Keep its
+                // excess time when it crosses the 50 ms stall threshold.
+                long excess=gap-pause;
+                if(excess<50_000_000L)excess=0;
+                idleTime+=gap-excess;
+                gap=excess;
+            }
+            if(gap>=50_000_000L)motionStalls++;
+            if(gap>=100_000_000L)motionLongStalls++;
+            motionGap=Math.max(motionGap,gap);
         }
         renders++;
         lastPts=ptsUs;
@@ -478,6 +536,9 @@ final class Diagnostics {
             "Receipt to Surface render p50 / p95 ms %s / %s (callbacks may be delayed or missing)\n",
             renders,lastRender>firstRender?(renders-1)*1e9/(lastRender-firstRender):0,
             1e9/refresh,renderStalls,renderLongStalls,renderGap*1e-6,renderPercentile(50),renderPercentile(95)));
+        if(hasActivity && renders>0)out.append(motionStats()).append(String.format(Locale.US,
+            ", %.2f s excluded, motion gaps >=50 / >=100 ms %d / %d, max %.1f ms\n",
+            idleTime*1e-9,motionStalls,motionLongStalls,motionGap*1e-6));
         if(renders>0)out.append("Callbacks by reported display rate (60 / 120 / other Hz) ")
             .append(at60).append(" / ").append(at120).append(" / ").append(renders-at60-at120).append('\n');
         if(hasTimings){
