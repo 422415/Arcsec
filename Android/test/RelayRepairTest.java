@@ -209,9 +209,15 @@ public final class RelayRepairTest {
             if(sent[sent.length-13+8]!=33)throw new AssertionError("Delayed UDP retry until first picture");
             byte[] record=ByteBuffer.allocate(42).putInt(0x37000001).putLong(0)
                 .put(20,(byte)(128+30)).put(40,(byte)167).put(41,(byte)1).array();
-            set(session,"in",new DataInputStream(new ByteArrayInputStream(record)));
+            // A declined retry has no decision byte. The next bytes are
+            // the ordinary HEVC frame, even when the PC supplies a reason.
+            byte[] refusal=ByteBuffer.allocate(8+76+record.length).putInt(0).putInt(-76)
+                .position(8+75).put((byte)1).put(record).array();
+            set(session,"in",new DataInputStream(new ByteArrayInputStream(refusal)));
             var p=new LanSession.Picture();
             session.read(p);
+            if(!session.log.report().contains("PC STUN mapping unavailable"))
+                throw new AssertionError("Missing UDP refusal diagnostic");
             if(p.udp || !p.hevc || p.fps!=30 || p.data[0]!=1 || !session.log.report().contains("Inactive probes TLS / UDP"))
                 throw new AssertionError("Missing relay-first HEVC timing");
         }

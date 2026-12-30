@@ -32,6 +32,15 @@ public final class FramePacerTest {
         if(p.hold(2259*MS,2250*MS,60,SLOW,0,true)!=0)throw new AssertionError("Held control after a burst");
         if(p.hold(2400*MS,2391*MS,60,SLOW,0,false)!=0)throw new AssertionError("Buffered across a long pause");
 
+        var scroll=new FramePacer();
+        scroll.hold(8*MS,0,120,FAST,0,true);
+        if(scroll.hold(14*MS,6*MS,120,FAST,2,true)!=FAST-6*MS)
+            throw new AssertionError("Lost a usable interactive refresh");
+        if(scroll.hold(15*MS,7*MS,120,FAST,2,true)!=FramePacer.BUSY ||
+           scroll.hold(23*MS,14*MS,120,FAST,3,true)!=FramePacer.BUSY ||
+           scroll.hold(24*MS,16*MS,120,FAST,0,true)!=0)
+            throw new AssertionError("Queued behind a scroll burst");
+
         var mobile=new FramePacer();
         mobile.hold(8*MS,0,60,FAST,0,false);
         if(mobile.hold(38*MS,30*MS,60,FAST,0,false)!=0)throw new AssertionError("Held a late picture");

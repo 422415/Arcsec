@@ -66,7 +66,15 @@ final class FramePacer {
         if(interacting || fps<24){
             steady=0;
             budget=0;
-            if(queued>=2 && now-lastTarget<slot)return BUSY;
+            if(queued>=2 && now-lastTarget<slot){
+                // At high refresh, a small decode burst can finish just before
+                // the next slot. Keep that slot if the picture is still fresh.
+                long wait=lastTarget+slot-now;
+                if(fps<=60 || refresh>10_000_000L || queued>2 || wait>slot/2 ||
+                        age+wait>16_000_000L)return BUSY;
+                lastTarget+=slot;
+                return wait;
+            }
             lastTarget=now;
             return 0;
         }

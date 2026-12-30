@@ -45,13 +45,15 @@ internal sealed class LinuxWindow
         css.LoadFromData(Styles, -1);
         StyleContext.AddProviderForDisplay(window.GetDisplay(), css, 600);
 
-        var icon = Image.NewFromFile(Path.Combine(AppContext.BaseDirectory, "arcsec.svg"));
-        icon.SetPixelSize(44);
+        var logo = Picture.NewForFilename(Path.Combine(AppContext.BaseDirectory, "arcsec_wordmark.png"));
+        logo.SetAlternativeText("Arcsec");
+        logo.SetCanShrink(true);
+        logo.SetSizeRequest(164, 39);
         navigation = Column(5);
         var spacer = Column(0);
         spacer.SetVexpand(true);
         address.SetSelectable(true);
-        var side = Column(28, Row(icon, Text("Arcsec", "brand")), navigation, spacer,
+        var side = Column(28, logo, navigation, spacer,
             Column(6, Text("This PC", "caption"), address),
             Text("Linux  " + typeof(LinuxWindow).Assembly.GetName().Version!.ToString(3), "caption"));
         side.AddCssClass("rail");
@@ -301,7 +303,6 @@ internal sealed class LinuxWindow
 
     private const string Styles = """
         .rail { background: #0f1d2b; padding: 26px 16px; }
-        .rail .brand { color: white; font-size: 21px; font-weight: bold; }
         .rail .caption { color: #a3b7cb; padding-left: 12px; font-size: 13px; }
         .rail .address { color: white; padding-left: 12px; font-size: 15px; }
         .rail button { background: transparent; color: #d0dceb; font-size: 15px; border: 0; box-shadow: none;

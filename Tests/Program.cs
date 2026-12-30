@@ -786,6 +786,30 @@ using Arcsec;
         && elapsed.ElapsedMilliseconds is >= 15 and < 160 && group.LastRoomExit == Session.VideoReceipts.RoomExit.Probe,
         "probe six small HEVC pictures at 40 fps before the delayed feedback timeout");
 
+    var primary = new Session.VideoReceipts(true, null) {
+        AndroidVideoRequested = true, RelayWindowEnabled = true, RelayRefreshEnabled = true,
+        RequestKeyFrame = () => throw new Exception("an ACK pause must keep the HEVC reference chain")
+    };
+    for (uint i = 1; i <= 120; ++i)
+    {
+        primary.Sending(Stopwatch.GetTimestamp() - Stopwatch.Frequency / 25, FrameCodec.Hevc420);
+        primary.RecordSize(2000);
+        primary.Received(i);
+    }
+    primary.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+    primary.RecordSize(37000);
+    for (int i = 0; i < 2; ++i)
+    {
+        Check(!await primary.WaitForRoomAsync(tx, 120, 4, null, timeout.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(500))
+            && primary.LastRoomExit == Session.VideoReceipts.RoomExit.Probe, "pace initial relay video through batched feedback");
+        primary.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+        primary.RecordSize(2000);
+    }
+    slot = primary.WaitForRoomAsync(tx, 120, 4, null, timeout.Token).AsTask();
+    Check(!slot.IsCompleted, "bound initial relay successors without ACKs");
+    primary.Received(123);
+    Check(!await slot, "initial relay resumes on cumulative ACK");
+
     using var retry = new DirectRetry();
     var detour = new Session.VideoReceipts(true, null) {
         Retry = retry, RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => { }

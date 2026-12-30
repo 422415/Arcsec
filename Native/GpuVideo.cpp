@@ -1452,6 +1452,17 @@ extern "C" __declspec(dllexport) HRESULT __cdecl LanCreateDisplayEncoder(
     return CreateEncoder(fps, bitrate, windowsCapture != FALSE, handle, failedStage, display);
 }
 
+// Android does not negotiate sparse desktop confirmations. Use only the
+// WGC release signal and keep the existing pixel comparison and idle clock.
+extern "C" __declspec(dllexport) BOOL __cdecl LanWaitForScrollFrame(void* encoder, UINT fps) {
+    auto* codec = static_cast<Encoder*>(encoder);
+    if (!codec || !codec->graphicsCapture || !codec->main420 || codec->preparedDesktop ||
+        codec->graphicsInputsInFlight || (fps != 60 && fps != 120)) return FALSE;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(1000000 / fps);
+    codec->graphicsCapture->WaitUntil(deadline, nullptr, [] { return false; }, false, false);
+    return TRUE;
+}
+
 extern "C" __declspec(dllexport) void __cdecl LanWaitForInteractiveFrame(void* encoder, LONG64* press100ns) {
     auto* codec = static_cast<Encoder*>(encoder);
     if (!codec || !codec->graphicsCapture) return;

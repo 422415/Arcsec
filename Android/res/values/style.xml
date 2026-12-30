@@ -1,4 +1,5 @@
 <resources>
+    <color name="launcher_background">#0F1D2B</color>
     <style name="Viewer" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowBackground">#0B121B</item>

@@ -11,13 +11,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Arcsec</AssemblyName>
-    <Version>0.73.0</Version>
+    <Version>0.74.0</Version>
     <ApplicationIcon>Arcsec.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <!-- Managed UI Automation for fields without a Win32 caret. -->
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <ProjectReference Include="../Core/Arcsec.Core.csproj" />
+    <EmbeddedResource Include="../Branding/drawable-nodpi/arcsec_wordmark.png" LogicalName="Arcsec.Wordmark" />
     <Content Include="../Transport/bin/arcsec_net.dll" Link="arcsec_net.dll" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 </Project>

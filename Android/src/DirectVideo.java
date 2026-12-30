@@ -98,17 +98,22 @@ final class DirectVideo implements Closeable {
         Inet4Address server=null;
         for(InetAddress ip:InetAddress.getAllByName("stun.cloudflare.com"))
             if(ip instanceof Inet4Address){server=(Inet4Address)ip;break;}
-        if(server==null)return;
+        if(server==null)throw new UnknownHostException();
         var target=new InetSocketAddress(server,3478);
         // The iroh TLS socket ends at 127.0.0.1. Use the video socket's
         // outgoing interface for the local candidate, including on retries.
         socket.connect(target);
         byte[] tx=new byte[12];new SecureRandom().nextBytes(tx);
         byte[] request=ByteBuffer.allocate(20).putInt(0x00010000).putInt(COOKIE).put(tx).array();
-        socket.send(new DatagramPacket(request,request.length,target));
+        var binding=new DatagramPacket(request,request.length,target);
         var response=new DatagramPacket(new byte[1024],1024);
-        socket.setSoTimeout(800);
-        socket.receive(response);
+        socket.setSoTimeout(400);
+        socket.send(binding);
+        try{socket.receive(response);}
+        catch(SocketTimeoutException lost){
+            socket.send(binding);
+            socket.receive(response);
+        }
         if(!target.equals(response.getSocketAddress()) || response.getLength()<20)return;
         ByteBuffer b=ByteBuffer.wrap(response.getData(),0,response.getLength());
         if(b.getShort()!=0x101 || (b.getShort()&65535)!=response.getLength()-20 || b.getInt()!=COOKIE)return;
@@ -129,15 +134,19 @@ final class DirectVideo implements Closeable {
         }
     }
 
-    static DirectVideo open(DataInputStream in,OutputStream out,boolean allowLocal)
+    static DirectVideo open(DataInputStream in,OutputStream out,boolean allowLocal,Diagnostics log)
             throws IOException {
         try(var attempt=new Candidate()){
             attempt.gather(allowLocal);
             out.write(attempt.candidates.array());
             in.readFully(attempt.offer);
-            if(!attempt.offered())return null;
-            boolean ready=attempt.verify();
-            return attempt.finish(in.readUnsignedByte(),ready);
+            if(attempt.offered()){
+                boolean ready=attempt.verify();
+                DirectVideo result=attempt.finish(in.readUnsignedByte(),ready);
+                if(result!=null)return result;
+            }
+            log.directFailure(attempt.failure);
+            return null;
         }
     }
 
@@ -149,6 +158,7 @@ final class DirectVideo implements Closeable {
         private volatile boolean closed;
         final byte[] offer=new byte[76];
         final ByteBuffer candidates=ByteBuffer.allocate(12);
+        volatile String failure="phone UDP socket unavailable";
 
         // A saved LAN connection already knows both private addresses. Bind
         // to the same interface as TLS and offer only this socket, without STUN.
@@ -169,16 +179,40 @@ final class DirectVideo implements Closeable {
                 socket=s;
                 if(closed){s.close();return;}
                 s.setReceiveBufferSize(1024*1024);
+                failure="phone STUN socket error";
                 discover(s,candidates,allowLocal);
                 s.disconnect(); // Keep the bound port, allow the PC's challenges.
-            }catch(IOException | SecurityException unavailable){Arrays.fill(candidates.array(),(byte)0);}
+                failure=candidates.getInt(0)==0?"phone STUN reply missing IPv4 mapping":"PC declined offer";
+            }catch(UnknownHostException dns){failure="phone STUN IPv4 lookup failed";}
+            catch(SocketTimeoutException timeout){failure="phone STUN timed out";}
+            catch(IOException | SecurityException unavailable){Arrays.fill(candidates.array(),(byte)0);}
         }
 
-        boolean offered() throws IOException {return endpoint(offer,0).getPort()!=0;}
+        boolean offered() throws IOException {
+            if(endpoint(offer,0).getPort()!=0){
+                failure="no verified challenge before PC timeout";
+                return true;
+            }
+            if(candidates.getInt(0)!=0 && lanHost==null){
+                switch(offer[75]){
+                    case 1: failure="PC STUN mapping unavailable";break;
+                    case 2: failure="PC mapping is not public";break;
+                    case 3: failure="phone mapping rejected by PC";break;
+                    case 4: failure="PC video encryption unavailable";break;
+                }
+            }
+            return false;
+        }
 
         boolean verify(){
-            try{return socket!=null && check(socket,offer,candidates.array(),lanHost);}
-            catch(IOException | GeneralSecurityException | SecurityException unavailable){return false;}
+            try{
+                boolean answered=socket!=null && check(socket,offer,candidates.array(),lanHost);
+                if(answered)failure="challenge answered, PC did not confirm";
+                return answered;
+            }catch(IOException | GeneralSecurityException | SecurityException unavailable){
+                if(!closed)failure="phone UDP verification error";
+                return false;
+            }
         }
 
         DirectVideo finish(int path,boolean ready) throws IOException {

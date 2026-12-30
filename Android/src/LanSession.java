@@ -260,7 +260,7 @@ final class LanSession implements Closeable {
         if(internet && tryDirectVideo){
             step("Checking direct video route");
             tls.setSoTimeout(6500);
-            DirectVideo path=DirectVideo.open(in,out,allowLocalVideo);
+            DirectVideo path=DirectVideo.open(in,out,allowLocalVideo,log);
             media=path;
             if(path==null)retryAt=System.nanoTime()+(preferHevc?0:1_000_000_000L);
             if(socket.isClosed() && path!=null)path.close();
@@ -336,7 +336,10 @@ final class LanSession implements Closeable {
     }
 
     private void finishRetry(){
-        if(tryLanVideo && media==null)log.event("Local UDP unavailable, continuing on local TCP");
+        if(media==null){
+            if(tryLanVideo)log.event("Local UDP unavailable, continuing on local TCP");
+            else log.directFailure(retry.failure);
+        }
         retry.close();
         retry=null;
         checking=null;

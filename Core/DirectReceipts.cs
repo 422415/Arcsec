@@ -56,7 +56,13 @@ internal sealed class DirectReceipts : IDisposable
                     : address is not null && DirectVideo.IsPublic(address) && DirectVideo.IsPublic(peer);
                 if (address is null || !AesGcm.IsSupported || !valid)
                 {
-                    await write(new byte[76], stop);
+                    // A zero port still declines the offer for older viewers.
+                    // No keys are present in a declined offer.
+                    var refusal = new byte[76];
+                    if (lan is null)
+                        refusal[^1] = (byte)(address is null ? 1 : !DirectVideo.IsPublic(address) ? 2 :
+                            !DirectVideo.IsPublic(peer) ? 3 : 4);
+                    await write(refusal, stop);
                     return null;
                 }
                 direct!.Video = await DirectVideo.NegotiateAsync(write, direct.socket, direct.key, address, candidates, stop);
@@ -88,9 +94,19 @@ internal sealed class DirectReceipts : IDisposable
         request[1] = 1;
         BinaryPrimitives.WriteUInt32BigEndian(request.AsSpan(4), 0x2112a442);
         RandomNumberGenerator.Fill(request.AsSpan(8));
-        await socket.SendAsync(request, server, token);
-        var reply = await socket.ReceiveAsync(token);
-        return reply.RemoteEndPoint.Equals(server) ? MappedAddress(reply.Buffer, request) : null;
+        // Retry a lost binding request once within the original deadline.
+        using var first = CancellationTokenSource.CreateLinkedTokenSource(token);
+        first.CancelAfter(400);
+        for (int i = 0; ; i++)
+        {
+            await socket.SendAsync(request, server, token);
+            try
+            {
+                var reply = await socket.ReceiveAsync(i == 0 ? first.Token : token);
+                return reply.RemoteEndPoint.Equals(server) ? MappedAddress(reply.Buffer, request) : null;
+            }
+            catch (OperationCanceledException) when (i == 0 && !token.IsCancellationRequested) { }
+        }
     }
 
     private static IPEndPoint? MappedAddress(ReadOnlySpan<byte> reply, ReadOnlySpan<byte> request)

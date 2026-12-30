@@ -12,6 +12,8 @@ internal sealed class WindowsInput(string displayName)
     internal volatile bool LocalCursor;
     internal volatile bool Dragging;
     private long lastInput;
+    private long lastWheel;
+    internal bool Scrolling => Stopwatch.GetElapsedTime(Volatile.Read(ref lastWheel)) < TimeSpan.FromMilliseconds(150);
     internal bool RecentlyActive => Stopwatch.GetElapsedTime(Volatile.Read(ref lastInput)) < TimeSpan.FromMilliseconds(60);
     private const uint MoveAbsolute = 0xc001U; // MOVE | ABSOLUTE | VIRTUALDESK
     private readonly HashSet<ushort> keys = new();
@@ -73,6 +75,7 @@ internal sealed class WindowsInput(string displayName)
                 break;
             case InputKind.Wheel:
                 Send(Mouse(0, 0, 0x0800, unchecked((uint)(int)(short)input.A)));
+                Volatile.Write(ref lastWheel, Stopwatch.GetTimestamp());
                 break;
             case InputKind.Move:
                 Send(Mouse(input.A, input.B, MoveAbsolute));
@@ -104,6 +107,7 @@ internal sealed class WindowsInput(string displayName)
         caret.ClearClick();
         LocalCursor = false;
         Dragging = false;
+        Volatile.Write(ref lastWheel, 0);
         Interlocked.Exchange(ref ResponseHint100ns, 0);
         var pending = keys.Select(key => Keyboard(key, up: true))
             .Concat(buttons.Select(button => Mouse(0, 0, MouseFlag((InputKind)((byte)button + 1)))))

@@ -21,7 +21,8 @@ try {
             ForEach-Object { Remove-Item -LiteralPath $_.FullName }
     }
     Invoke-ViewerTool "$bt\aapt2.exe" compile --dir res -o bin\resources.zip
-    Invoke-ViewerTool "$bt\aapt2.exe" link -o bin\base.apk -I $api --manifest AndroidManifest.xml --custom-package org.arcsec.viewer --java bin\generated bin\resources.zip
+    Invoke-ViewerTool "$bt\aapt2.exe" compile ..\Branding\drawable-nodpi\arcsec_symbol.png ..\Branding\drawable-nodpi\arcsec_wordmark.png -o bin\branding.zip
+    Invoke-ViewerTool "$bt\aapt2.exe" link -o bin\base.apk -I $api --manifest AndroidManifest.xml --custom-package org.arcsec.viewer --java bin\generated bin\resources.zip bin\branding.zip
     $sources=@(Get-ChildItem -Path src,bin\generated\org\arcsec\viewer -Filter *.java -File -Recurse | Select-Object -ExpandProperty FullName)
     Invoke-ViewerTool "$java\javac.exe" -encoding UTF-8 --release 17 -classpath $api -d bin\classes @sources
     Invoke-ViewerTool "$java\jar.exe" cf bin\viewer.jar -C bin\classes org/arcsec/viewer
