@@ -103,9 +103,9 @@ internal sealed class DirectVideo : IDisposable
             try
             {
                 socket.Client.SendBufferSize = 1024 * 1024;
-                if (await CheckAsync(socket, peer, feedbackKey, stop)) path = 1;
-                else if (Endpoint(offer.AsSpan(6)).Port != 0 &&
-                         await CheckAsync(socket, localPeer, feedbackKey, stop)) path = 2;
+                if (Endpoint(offer.AsSpan(6)).Port != 0 &&
+                    await CheckAsync(socket, localPeer, feedbackKey, stop)) path = 2;
+                else if (await CheckAsync(socket, peer, feedbackKey, stop)) path = 1;
             }
             catch (SocketException) { }
             await write(new byte[] { (byte)path }, stop);

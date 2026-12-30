@@ -358,7 +358,9 @@ internal sealed partial class ShareWindow : Form
             return;
         }
 
-        var network = nearby ? LanInterface.Available().FirstOrDefault(n => n.Address.Equals(local)) : null;
+        var selectedNetwork = local is not null && (nearby || wait || remember)
+            ? LanInterface.Available().FirstOrDefault(n => n.Address.Equals(local)) : null;
+        var network = nearby ? selectedNetwork : null;
         if (nearby && network is null)
         {
             hostStatus.Text = "Your network changed. Refresh addresses in Settings under General.";
@@ -456,10 +458,12 @@ internal sealed partial class ShareWindow : Form
                 if (wait)
                 {
                     hostStatus.Text = savedInternet
-                        ? $"Internet enabled · {SharedScreen}\nOn your phone, tap Internet under Saved PCs."
+                        ? $"Internet enabled · {SharedScreen}\n" + (lan is null
+                            ? "On your phone, tap Internet under Saved PCs."
+                            : "Use Local network at home or Internet when away.")
                         : restoreDelay.Enabled
-                        ? $"Waiting for {remote} · Restoring displays in 10 s unless the viewer reconnects"
-                        : $"Ready for {remote} on your local network · {SharedScreen}";
+                        ? "Waiting for the saved viewer · Restoring displays in 10 s unless the viewer reconnects"
+                        : $"Ready for the saved viewer on your local network · {SharedScreen}";
                 }
 
                 var input = new WindowsInput(selectedDisplay.Name);
@@ -476,7 +480,7 @@ internal sealed partial class ShareWindow : Form
                         bool viaInternet = listener == relay?.Listener;
                         await RunHostConnectionAsync(listener, remote, invitation, device, profile, adaptive, selectedDisplay.Name,
                             input, grant, captureDevice, wait, remember, activity, connection.Token, comparison, viaInternet,
-                            accepted, viaInternet ? null : relay?.Ticket);
+                            accepted, viaInternet ? null : relay?.Ticket, selectedNetwork?.PrefixLength ?? 0);
                     }
                 }
                 catch (Exception error) when ((wait || enrolled is not null) && !activity.IsCancellationRequested
@@ -577,7 +581,7 @@ internal sealed partial class ShareWindow : Form
         DeviceAccess? device, VideoProfile profile, bool adaptive, string? displayName, WindowsInput input,
         InputGrant grant, VideoDevice captureDevice, bool wait, bool remember,
         CancellationTokenSource activity, CancellationToken token, NearbyPairing? nearby, bool internet,
-        TcpClient? accepted, byte[]? internetTicket)
+        TcpClient? accepted, byte[]? internetTicket, int savedLanPrefix)
     {
         IProgress<string> status = new Progress<string>(message => {
             if (!closing && ReferenceEquals(operation, activity) && !viewingApproval.Visible && !controlPanel.Visible)
@@ -623,7 +627,7 @@ internal sealed partial class ShareWindow : Form
                 allowLargeHevc444: capture.AllowLargeHevc444, nearby: nearby, setHevc420: capture.SetHevc420,
                 confirmUnchanged: capture.ConfirmUnchanged, stillText: capture.StillText, internet: internet,
                 requestKeyFrame: capture.RequestKeyFrame, stageLatest: internet ? capture.StageLatest : null,
-                readCaret: input.ReadCaret, acceptedClient: accepted, internetTicket: internetTicket,
+                readCaret: input.ReadCaret, acceptedClient: accepted, internetTicket: internetTicket, savedLanPrefix: savedLanPrefix,
                 setAndroidVideo: (height60, height120, targetHeight, targetFps) =>
                     capture.SetAndroidVideo((phone ?? profile).ForAndroid(height60, height120,
                         targetHeight, targetFps, limitToProfile: phone is not null), phoneAdaptive));
@@ -1171,7 +1175,8 @@ internal sealed partial class ShareWindow : Form
         {
             var peer = store.Read();
             status.Visible = peer is not null;
-            status.Text = peer is null ? string.Empty : $"Saved device · {peer.Address}";
+            status.Text = peer is null ? string.Empty : store == PairedDevices.Viewer
+                ? $"Saved viewer · Paired at {peer.Address}" : $"Saved device · {peer.Address}";
             pair.Visible = peer is null;
             use.Visible = forget.Visible = peer is not null;
             return peer is not null;

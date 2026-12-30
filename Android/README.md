@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.62.0 viewer with the Windows 0.72.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.62.1 viewer with the Windows 0.72.1 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.62.0 over versions 0.1.1 through 0.61.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.62.1 over versions 0.1.1 through 0.62.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -13,7 +13,7 @@ If you already have saved PCs, tap **+ Add PC** for local addresses and Internet
 1. Extract the complete Windows ZIP and run **Arcsec.exe**. In **Share this PC**, select the display and choose **Start pairing**. If prompted, allow the app on private networks only.
 2. Install the viewer APK and open **Arcsec** on the phone. Join the same network as the PC and tap **Pair** beside its name. If it is missing, use **Enter local address** with the PC's IPv4 address and leave the code empty. The host listens on TCP 49321. Discovery uses UDP 49321.
 3. Compare all eight digits. If they match, choose **Match and share** on the PC and **Match and connect** on the phone. Cancel if they differ. You need a way to see both screens for this step.
-4. Leave Arcsec running on the unlocked PC. Tap **Local network** under **Saved PCs** to return. If you clicked **Stop sharing**, click **Start sharing** on the host first. A changed LAN address may require pairing again for local use. Saved Internet access uses the PC identity across address changes.
+4. Leave Arcsec running on the unlocked PC. Tap **Local network** under **Saved PCs** to return. If you clicked **Stop sharing**, click **Start sharing** on the host first. Your phone can reconnect after its address changes on the same private subnet. If the PC’s address changes, you may need to pair again for local use. Saved Internet access uses the PC identity across address changes.
 
 Paired phones can [control the desktop](#while-watching) with touch, the on-screen keyboard or attached devices. Clear **Allow keyboard and mouse automatically** on the PC for view-only access. **Revoke control** stops input now and disables automatic control for future sessions. Clear **Automatically allow viewing** to require host approval each time. The host saves both choices. You can also turn off **Settings → Controls → Remote control** on the phone.
 
