@@ -143,9 +143,10 @@ public:
     }
 
     template<class CheckRepeat>
-    void WaitUntil(std::chrono::steady_clock::time_point deadline, LONG64* press100ns, CheckRepeat repeated, bool video) {
+    void WaitUntil(std::chrono::steady_clock::time_point deadline, LONG64* press100ns, CheckRepeat repeated,
+                   bool video, bool startPacer = true) {
         std::unique_lock guard(pending->mutex);
-        if (deferredFps) pending->pacer = CapturePacer(std::exchange(deferredFps, 0U));
+        if (startPacer && deferredFps) pending->pacer = CapturePacer(std::exchange(deferredFps, 0U));
         pending->pacer.TrackVideo(video);
         while (SUCCEEDED(pending->status)) {
             // Only the consumer uses the D3D context. An unfinished copy can
@@ -187,7 +188,9 @@ public:
             const HANDLE handles[] = {pending->ready.get(), releaseTimer.get()};
             const auto delay = wake - now;
             DWORD count = 1;
-            if (pending->latest && releaseTimer) {
+            // A wheel wait is only one frame even if the pool is empty.
+            // A coarse timeout can otherwise consume two 120 Hz slots.
+            if ((pending->latest || !startPacer) && releaseTimer) {
                 LARGE_INTEGER due{};
                 due.QuadPart = -std::chrono::ceil<winrt::clock::duration>(delay).count();
                 if (SetWaitableTimer(releaseTimer.get(), &due, 0, nullptr, nullptr, FALSE))

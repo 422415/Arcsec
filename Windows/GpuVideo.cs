@@ -61,6 +61,8 @@ internal static class NativeVideo
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void LanWaitForGraphicsCapture(nint encoder);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int LanWaitForScrollFrame(nint encoder, int fps);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void LanWaitForInteractiveFrame(nint encoder, ref long press100ns);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int LanConfirmUnchanged(nint encoder);
@@ -243,6 +245,14 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
 
     public bool WaitForSource()
     {
+        // After a suppressed slot during a gesture, wake on the next WGC
+        // surface. A successful capture goes back to normal rate limiting.
+        if (android && useMain420 && SkippedIdle && encoder != 0 && sentGpuFrame && encoderRate is 60 or 120 &&
+            FrameRate() == encoderRate && input?.Scrolling == true)
+        {
+            stop.ThrowIfCancellationRequested();
+            return NativeVideo.LanWaitForScrollFrame(encoder, encoderRate) != 0;
+        }
         if (!WaitsForSource()) return false;
         stop.ThrowIfCancellationRequested();
         // During a drag the moving region can fall between the sampled

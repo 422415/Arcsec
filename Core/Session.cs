@@ -946,6 +946,16 @@ public static class Session
                             if (!probeGroup && !fast && advancing && Pending < limit + 2 && extraPictures == 0 && oldest + probeMs < 320)
                                 probeGroup = !DeliveryBudgetFull(true, ms, targetMbps, 0, withProbe);
                         }
+                        // A phone that started on the ordered stream has no
+                        // suspended UDP path. After a healthy second, bridge a
+                        // batched ACK with at most two paced pictures (20/40 ms).
+                        // Budget both the waiting time and the next picture.
+                        bool primaryRelay = internet && AndroidVideoRequested && motion &&
+                            Video is null && suspended is null && currentCodec == FrameCodec.Hevc420 &&
+                            received >= fps && received > startupThrough && received != repeatThrough &&
+                            progressAt != 0 && feedback < delayLimit && targetMbps is >= 1 and <= 5 &&
+                            Pending is >= 1 and <= 11 && extraPictures < 2 &&
+                            oldest + probeMs <= 160 && withProbe <= Math.Min(60_000, targetMbps * 125 * 160);
                         // The first relay IDR and deltas can exhaust the normal
                         // budget before any new receipt. Space probes at 20,
                         // 40 and 60 ms, retaining the byte and age bounds.
@@ -957,6 +967,7 @@ public static class Session
                             ((replacedThrough == firstRelay - 1 && received < firstRelay &&
                               Pending is >= 1 and <= 5 && extraPictures < 3 && oldest + probeMs < 220) ||
                              (received >= firstRelay && sent == startupThrough && Pending is 1 or 2 && extraPictures == 0));
+                        relayProbe |= primaryRelay;
                         if (!relayProbe && motion && Video is null && suspended is not null &&
                             currentCodec == FrameCodec.Hevc420 && firstRelay > 1 && received >= firstRelay &&
                             received > startupThrough && received > replacedThrough && received != repeatThrough &&

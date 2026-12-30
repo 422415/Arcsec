@@ -40,12 +40,13 @@ internal sealed partial class ShareWindow
         rail.Width = RailWidth;
         rail.BackColor = Ink;
         rail.Padding = new Padding(16, 26, 16, 22);
-        var brand = LabelOf("Arcsec", Color.White);
-        brand.Font = new Font("Segoe UI", 17, FontStyle.Bold);
-        brand.Margin = new Padding(7, 1, 0, 0);
-        var mark = new Panel { Width = 38, Height = 38, Margin = Padding.Empty };
-        mark.Paint += (_, e) => e.Graphics.DrawIcon(Icon!, mark.ClientRectangle);
-        var logo = Row(mark, brand);
+        using var art = typeof(ShareWindow).Assembly.GetManifestResourceStream("Arcsec.Wordmark")!;
+        using var wordmark = Image.FromStream(art);
+        var logo = new PictureBox {
+            Width = 162, Height = 38, AccessibleName = "Arcsec",
+            Image = new Bitmap(wordmark), SizeMode = PictureBoxSizeMode.Zoom
+        };
+        logo.Disposed += (_, _) => logo.Image?.Dispose();
         logo.Margin = new Padding(5, 1, 0, 39);
         var muted = Color.FromArgb(163, 183, 203);
         var address = LabelOf("", muted);

@@ -264,6 +264,12 @@ final class Diagnostics {
         return b;
     }
 
+    // Keep the failure breakdown even when retries displace startup events.
+    private final java.util.Map<String,Integer> directFailures=new java.util.LinkedHashMap<>();
+    synchronized void directFailure(String reason){
+        directFailures.merge(reason,1,Integer::sum);
+    }
+
     synchronized void event(String stage){
         if(ended!=0)return;
         if(events.size()==24)events.removeFirst();
@@ -517,6 +523,7 @@ final class Diagnostics {
         StringBuilder out=new StringBuilder();
         out.append(String.format(Locale.US,"%s at %.2fs\n",ended==0?"Active":"Ended",seconds(now)));
         for(String line:events)out.append(line);
+        directFailures.forEach((reason,n)->out.append("Direct UDP failed (").append(n).append(") ").append(reason).append('\n'));
         if(received>0){
             out.append(String.format(Locale.US,
                     "Received %d, submitted %d, skipped %d\nMax gaps ms (receive / submit) %.1f / %.1f\n",

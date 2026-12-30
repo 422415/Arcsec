@@ -132,9 +132,11 @@ public final class ViewerActivity extends Activity {
     }
     private void brand(LinearLayout body){
         LinearLayout header=style.row();
-        ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.launcher);
-        header.addView(icon,style.dp(42),style.dp(42));style.space(header,10);
-        header.addView(style.label("Arcsec",23,INK,true),flex());
+        ImageView logo=new ImageView(this);
+        logo.setImageResource(R.drawable.arcsec_wordmark);
+        logo.setContentDescription("Arcsec");
+        header.addView(logo,style.dp(161),style.dp(38));
+        header.addView(new Space(this),flex());
         if(current==null)header.addView(style.iconButton(R.drawable.settings,"Viewer settings",this::settings),style.dp(48),style.dp(48));
         body.addView(header,fill());
     }
