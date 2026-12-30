@@ -12,7 +12,8 @@ namespace Arcsec;
 // stay on TLS. Each direction uses a separate random key for this session.
 internal sealed class DirectVideo : IDisposable
 {
-    private const int Packet = 1200, Header = 12, Tag = 16, Payload = Packet - Header - Tag;
+    private const int Header = 12, Tag = 16;
+    private readonly int Packet, Payload;
     public const int Window = 24;
     public const int RepairWindow = 6;
     internal const int LowRateBurstBytes = 40 * 1024;
@@ -30,7 +31,7 @@ internal sealed class DirectVideo : IDisposable
     internal const uint RefreshRequest = uint.MaxValue - 2, BufferedPicture = uint.MaxValue - 3;
     internal const uint ReturnRequest = uint.MaxValue - 4;
     internal const uint HandoffRepair = uint.MaxValue - 5;
-    private readonly byte[] parity = new byte[Payload], parityPacket = new byte[Packet];
+    private readonly byte[] parity, parityPacket;
     private readonly Picture?[] history = new Picture?[Window];
     private volatile uint last, lastIndependent;
     private volatile uint arrival, protectThrough, gapThrough;
@@ -49,9 +50,13 @@ internal sealed class DirectVideo : IDisposable
     private long suspendedAt;
     internal uint SuspendedAfter => suspendedAfter;
 
-    internal DirectVideo(UdpClient socket, ReadOnlySpan<byte> key)
+    internal DirectVideo(UdpClient socket, ReadOnlySpan<byte> key, bool iroh = false)
     {
         this.socket = socket;
+        Packet = iroh ? 1120 : 1200;
+        Payload = Packet - Header - Tag;
+        parity = new byte[Payload];
+        parityPacket = new byte[Packet];
         cipher = new AesGcm(key, Tag);
     }
 
@@ -73,15 +78,15 @@ internal sealed class DirectVideo : IDisposable
     }
 
     internal static async Task<DirectVideo?> NegotiateAsync(Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> write, UdpClient socket,
-        byte[] feedbackKey, IPEndPoint mapped, byte[] candidates, CancellationToken stop)
+        byte[] feedbackKey, IPEndPoint? mapped, IPEndPoint peer, IPEndPoint? localPeer, CancellationToken stop, bool detailed)
     {
-        var peer = Endpoint(candidates);
-        var localPeer = Endpoint(candidates.AsSpan(6));
         var offer = new byte[76];
-        Put(offer, mapped);
+        bool iroh = mapped is null;
+        if (mapped is not null) Put(offer, mapped);
+        else offer[5] = 3; // Transport marker only. Never exchange loopback ports.
         // A local candidate is useful on routers with no NAT loopback. Never
         // probe a private address supplied by a peer on a different network.
-        if (!LanAddress.IsPrivate(mapped.Address) && mapped.Address.Equals(peer.Address) &&
+        if (mapped is not null && localPeer is not null && !LanAddress.IsPrivate(mapped.Address) && mapped.Address.Equals(peer.Address) &&
             localPeer.Port > 1023 && LanAddress.IsPrivate(localPeer.Address))
         {
             try
@@ -99,29 +104,33 @@ internal sealed class DirectVideo : IDisposable
         try
         {
             await write(offer, stop);
-            int path = 0;
+            byte verdict = 0;
             try
             {
                 socket.Client.SendBufferSize = 1024 * 1024;
-                if (Endpoint(offer.AsSpan(6)).Port != 0 &&
-                    await CheckAsync(socket, localPeer, feedbackKey, stop)) path = 2;
-                else if (await CheckAsync(socket, peer, feedbackKey, stop)) path = 1;
+                if (Endpoint(offer.AsSpan(6)).Port != 0)
+                    verdict = await CheckAsync(socket, localPeer!, feedbackKey, 2, stop);
+                if (verdict != 2)
+                    verdict = await CheckAsync(socket, peer, feedbackKey, iroh ? (byte)3 : (byte)1, stop);
             }
-            catch (SocketException) { }
-            await write(new byte[] { (byte)path }, stop);
-            return path == 0 ? null : new DirectVideo(socket, offer.AsSpan(44));
+            catch (SocketException) { verdict = 0x88; }
+            bool success = verdict is 1 or 2 or 3;
+            await write(new byte[] { success || detailed ? verdict : (byte)0 }, stop);
+            return success ? new DirectVideo(socket, offer.AsSpan(44), iroh) : null;
         }
         finally { CryptographicOperations.ZeroMemory(offer); }
     }
 
-    // The challenge is only sent to the candidate. Merely knowing the TLS
-    // session keys cannot redirect desktop traffic to a third party.
-    private static async Task<bool> CheckAsync(UdpClient socket, IPEndPoint peer, byte[] key, CancellationToken stop)
+    // Only a valid reply from the challenged endpoint can start video.
+    // A signed knock alone never authorizes a destination.
+    private static async Task<byte> CheckAsync(UdpClient socket, IPEndPoint peer, byte[] key, byte route, CancellationToken stop)
     {
         byte[] challenge = new byte[48];
         byte[] knock = new byte[36];
         HMACSHA256.HashData(key, knock.AsSpan(0, 4), knock.AsSpan(4));
-        bool learnedPort = false;
+        // High bit marks a failed check for media/1 viewers. Record what
+        // actually reached the PC without logging addresses or key material.
+        byte failure = 0x80;
         byte[] expected = new byte[49];
         expected[0] = 1;
         void NewChallenge()
@@ -142,39 +151,47 @@ internal sealed class DirectVideo : IDisposable
                 while (true)
                 {
                     var reply = await socket.ReceiveAsync(timer.Token);
-                    // A verified knock can reveal a peer-specific mapping.
-                    // Challenge that address too before sending any video.
-                    if (!learnedPort && !peer.Equals(reply.RemoteEndPoint) &&
-                        peer.Address.Equals(reply.RemoteEndPoint.Address) && reply.RemoteEndPoint.Port > 1023 &&
-                        CryptographicOperations.FixedTimeEquals(reply.Buffer, knock))
+                    var source = reply.RemoteEndPoint;
+                    bool same = peer.Equals(source);
+                    if (same && CryptographicOperations.FixedTimeEquals(reply.Buffer, expected))
                     {
-                        learnedPort = true;
-                        peer = reply.RemoteEndPoint;
-                        NewChallenge();
-                        await socket.SendAsync(challenge, peer, timer.Token);
+                        socket.Connect(peer);
+                        return route;
                     }
-                    if (!peer.Equals(reply.RemoteEndPoint) ||
-                        !CryptographicOperations.FixedTimeEquals(reply.Buffer, expected)) continue;
-                    socket.Connect(peer);
-                    return true;
+                    if (!CryptographicOperations.FixedTimeEquals(reply.Buffer, knock)) { failure |= 4; continue; }
+                    bool first = (failure & 1) == 0;
+                    failure |= 1;
+                    // Carrier NAT can use a different public address or port
+                    // for this peer than STUN. Learn once from a signed knock,
+                    // and prove the new return path with a fresh challenge.
+                    if (!same)
+                    {
+                        if (route != 1 || (failure & 2) != 0 || !IsPublic(peer) || !IsPublic(source)) continue;
+                        failure |= 2;
+                        peer = source;
+                        NewChallenge();
+                    }
+                    else if (!first) continue;
+                    // The initial challenge may have preceded the NAT opening.
+                    await socket.SendAsync(challenge, peer, timer.Token);
                 }
             }
             catch (OperationCanceledException) when (!stop.IsCancellationRequested) { }
-            catch (SocketException) { }
+            catch (SocketException) { failure |= 8; }
         }
-        return false;
+        return failure;
     }
 
-    private sealed class Picture(uint number, int length)
+    private sealed class Picture(uint number, int length, int packet, int payload)
     {
         public readonly uint Number = number;
         public volatile bool Buffered;
         public int WireBytes;
         public readonly byte[] Plain = new byte[length];
-        public readonly byte[] Sealed = new byte[length + (Header + Tag) * ((length + Payload - 1) / Payload)];
-        public readonly byte[] Repairs = new byte[(length + Payload - 1) / Payload];
+        public readonly byte[] Sealed = new byte[length + (Header + Tag) * ((length + payload - 1) / payload)];
+        public readonly byte[] Repairs = new byte[(length + payload - 1) / payload];
         public ReadOnlyMemory<byte> Fragment(int i) =>
-            Sealed.AsMemory(i * Packet, Math.Min(Packet, Sealed.Length - i * Packet));
+            Sealed.AsMemory(i * packet, Math.Min(packet, Sealed.Length - i * packet));
     }
 
     // Only the sender changes this credit. Debit the entire previous picture
@@ -350,7 +367,7 @@ internal sealed class DirectVideo : IDisposable
     {
         uint id = checked(++last);
         if (independent) lastIndependent = id;
-        var frame = new Picture(id, header.Length + data.Length);
+        var frame = new Picture(id, header.Length + data.Length, Packet, Payload);
         header.CopyTo(frame.Plain);
         data.CopyTo(frame.Plain.AsMemory(header.Length));
         // Unique 96-bit nonce = sequence, total record length, fragment index.

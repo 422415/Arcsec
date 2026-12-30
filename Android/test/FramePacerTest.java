@@ -41,6 +41,14 @@ public final class FramePacerTest {
            scroll.hold(24*MS,16*MS,120,FAST,0,true)!=0)
             throw new AssertionError("Queued behind a scroll burst");
 
+        var burst=new FramePacer();
+        burst.hold(8*MS,0,120,FAST,0,true);
+        if(burst.hold(11*MS,3*MS,120,FAST,2,true)!=FAST-3*MS ||
+           burst.hold(12*MS,4*MS,120,FAST,0,true)!=FAST-4*MS)
+            throw new AssertionError("Lost or reversed the next high-refresh slot");
+        if(burst.hold(19*MS,6*MS,120,FAST,2,true)!=FramePacer.BUSY)
+            throw new AssertionError("Delayed an aging scroll frame");
+
         var mobile=new FramePacer();
         mobile.hold(8*MS,0,60,FAST,0,false);
         if(mobile.hold(38*MS,30*MS,60,FAST,0,false)!=0)throw new AssertionError("Held a late picture");

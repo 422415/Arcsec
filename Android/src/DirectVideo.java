@@ -14,12 +14,14 @@ import javax.crypto.spec.*;
 final class DirectVideo implements Closeable {
     static final int WINDOW=24;
     private static final long HANDOFF_NS=320_000_000L;
-    private static final int PACKET=1200, HEADER=12, TAG=16, PAYLOAD=PACKET-HEADER-TAG;
+    private static final int HEADER=12, TAG=16;
+    private final int packetSize,payload;
+    final boolean iroh;
     private static final int COOKIE=0x2112a442, STRIPE_SIZE=12;
     private static final int REFRESH_REQUEST=-3, BUFFERED_PICTURE=-4, RETURN_REQUEST=-5, HANDOFF_REPAIR=-6;
     private final DatagramSocket udp;
-    private final byte[] buffer=new byte[PACKET+1], plain=new byte[PAYLOAD];
-    private final DatagramPacket packet=new DatagramPacket(buffer,buffer.length);
+    private final byte[] buffer,plain;
+    private final DatagramPacket packet;
     private final Map<Integer,Picture> pending=new HashMap<>();
     // Same 24-picture window as accept(). A slot belongs to one picture
     // until that picture is consumed, including when it arrives via TLS.
@@ -76,11 +78,17 @@ final class DirectVideo implements Closeable {
 
     private DirectVideo(DatagramSocket udp,byte[] offer,int path) throws GeneralSecurityException {
         this.udp=udp;
+        iroh=path==3;
+        packetSize=iroh?1120:1200;
+        payload=packetSize-HEADER-TAG;
+        buffer=new byte[packetSize+1];
+        plain=new byte[payload];
+        packet=new DatagramPacket(buffer,buffer.length);
         feedback=mac(offer);
         repair=mac(offer);
         aes=Cipher.getInstance("AES/GCM/NoPadding");
         videoKey=new SecretKeySpec(offer,44,32,"AES");
-        route=path==1?"public mapping":"local network";
+        route=iroh?"iroh datagrams":path==1?"public mapping":"local network";
     }
 
     private static void put(ByteBuffer b,InetAddress address,int port){
@@ -150,11 +158,33 @@ final class DirectVideo implements Closeable {
         }
     }
 
+    static DirectVideo openIroh(DataInputStream in,OutputStream out,Socket tcp,Diagnostics log)
+            throws IOException {
+        try(var attempt=new Candidate()){
+            var loopback=InetAddress.getByAddress(new byte[]{127,0,0,1});
+            attempt.gatherLan(loopback,loopback);
+            int port=attempt.closed?0:InternetPeer.media(tcp.getPort(),tcp.getLocalPort(),attempt.socket.getLocalPort());
+            out.write(port>1023?1:0);
+            if(port<=1023){log.event("Phone iroh datagrams unavailable");return null;}
+            in.readFully(attempt.offer);
+            if(attempt.offer[5]!=3){log.event("PC iroh datagrams unavailable");return null;}
+            // Only the native bridge for this TLS stream can supply the port.
+            put(ByteBuffer.wrap(attempt.offer),loopback,port);
+            attempt.iroh=true;
+            attempt.failure="no iroh challenge received";
+            boolean ready=attempt.verify();
+            DirectVideo result=attempt.finish(in.readUnsignedByte(),ready);
+            if(result==null)log.event("iroh datagrams failed · "+attempt.failure);
+            return result;
+        }
+    }
+
     // Initial setup and a fresh attempt during relay playback use the same
     // endpoint restrictions, challenge check and per-attempt session keys.
     static final class Candidate implements Closeable {
         private volatile DatagramSocket socket;
         private InetAddress lanHost;
+        private boolean iroh;
         private volatile boolean closed;
         final byte[] offer=new byte[76];
         final ByteBuffer candidates=ByteBuffer.allocate(12);
@@ -190,7 +220,7 @@ final class DirectVideo implements Closeable {
 
         boolean offered() throws IOException {
             if(endpoint(offer,0).getPort()!=0){
-                failure="no verified challenge before PC timeout";
+                failure="phone saw no challenge";
                 return true;
             }
             if(candidates.getInt(0)!=0 && lanHost==null){
@@ -206,7 +236,7 @@ final class DirectVideo implements Closeable {
 
         boolean verify(){
             try{
-                boolean answered=socket!=null && check(socket,offer,candidates.array(),lanHost);
+                boolean answered=socket!=null && check(socket,offer,candidates.array(),lanHost,this);
                 if(answered)failure="challenge answered, PC did not confirm";
                 return answered;
             }catch(IOException | GeneralSecurityException | SecurityException unavailable){
@@ -216,10 +246,16 @@ final class DirectVideo implements Closeable {
         }
 
         DirectVideo finish(int path,boolean ready) throws IOException {
+            if((path&128)!=0){
+                failure+=((path&1)==0?" · PC saw no valid knock":" · PC verified knock")+
+                    ((path&2)!=0?" and learned new mapping":"")+
+                    ((path&4)!=0?" · PC rejected packet":"")+((path&8)!=0?" · PC socket error":"");
+                return null;
+            }
             if(path==0)return null;
-            if(!ready || closed || path>2)throw new IOException("Invalid UDP path decision.");
+            if(!ready || closed || path>3 || (path==3)!=iroh)throw new IOException("Invalid UDP path decision.");
             try {
-                DirectVideo result=new DirectVideo(socket,offer,lanHost==null?path:2);
+                DirectVideo result=new DirectVideo(socket,offer,lanHost==null || iroh?path:2);
                 result.kernel=KernelReceiver.open(socket,result.buffer);
                 socket=null;
                 return result;
@@ -234,7 +270,7 @@ final class DirectVideo implements Closeable {
         }
     }
 
-    private static boolean check(DatagramSocket socket,byte[] offer,byte[] mine,InetAddress lanHost)
+    private static boolean check(DatagramSocket socket,byte[] offer,byte[] mine,InetAddress lanHost,Candidate attempt)
             throws IOException,GeneralSecurityException {
         var external=endpoint(offer,0);
         if(lanHost==null) LanSession.relayAddress(external.getAddress().getHostAddress()+":"+external.getPort());
@@ -263,9 +299,14 @@ final class DirectVideo implements Closeable {
             // Some NATs assign a different source port for this peer.
             boolean fromPeer=lanHost!=null?external.equals(p.getSocketAddress()):
                 p.getPort()>1023 && external.getAddress().equals(p.getAddress());
-            if(p.getLength()!=48 || (!fromPeer && !(shared && lan.equals(p.getSocketAddress()))))continue;
+            if(p.getLength()!=48){attempt.failure="phone rejected challenge length";continue;}
+            if(!fromPeer && !(shared && lan.equals(p.getSocketAddress()))){
+                attempt.failure="phone rejected challenge source";continue;
+            }
             m.update(challenge,0,16);
-            if(!MessageDigest.isEqual(m.doFinal(),Arrays.copyOfRange(challenge,16,48)))continue;
+            if(!MessageDigest.isEqual(m.doFinal(),Arrays.copyOfRange(challenge,16,48))){
+                attempt.failure="phone rejected challenge authentication";continue;
+            }
             System.arraycopy(challenge,0,challenge,1,16);
             challenge[0]=1;
             m.update(challenge,0,17);m.doFinal(challenge,17);
@@ -618,7 +659,7 @@ final class DirectVideo implements Closeable {
             data=new byte[size];this.count=count;this.stripes=stripes;
         }
 
-        void recover(int stripe){
+        void recover(int stripe,int payload){
             byte[] xor=parity[stripe];
             if(xor==null)return;
             int missing=-1;
@@ -631,11 +672,11 @@ final class DirectVideo implements Closeable {
             // Only authenticated data and parity from this picture reach here.
             for(int j=stripe;j<count;j+=stripes){
                 if(j==missing)continue;
-                int start=j*PAYLOAD, n=Math.min(PAYLOAD,data.length-start);
+                int start=j*payload, n=Math.min(payload,data.length-start);
                 for(int k=0;k<n;k++)xor[k]^=data[start+k];
             }
-            int start=missing*PAYLOAD;
-            System.arraycopy(xor,0,data,start,Math.min(PAYLOAD,data.length-start));
+            int start=missing*payload;
+            System.arraycopy(xor,0,data,start,Math.min(payload,data.length-start));
             have.set(missing);
             received++;
             recovered++;
@@ -644,14 +685,14 @@ final class DirectVideo implements Closeable {
 
     private int accept(int next,long arrived) throws IOException {
         int n=packet.getLength();
-        if(n<=HEADER+TAG || n>PACKET)return 0;
+        if(n<=HEADER+TAG || n>packetSize)return 0;
         ByteBuffer b=ByteBuffer.wrap(buffer);
         int id=b.getInt(), size=b.getInt(), i=b.getInt();
         if(size<13 || size>LanSession.MAX_FRAME+49)return 0;
-        int count=(size+PAYLOAD-1)/PAYLOAD, stripes=(count+STRIPE_SIZE-1)/STRIPE_SIZE;
+        int count=(size+payload-1)/payload, stripes=(count+STRIPE_SIZE-1)/STRIPE_SIZE;
         boolean fec=i<0;
-        if(fec ? count<2 || ~i>=stripes || n!=PACKET :
-                i>=count || n!=HEADER+TAG+Math.min(PAYLOAD,size-i*PAYLOAD))return 0;
+        if(fec ? count<2 || ~i>=stripes || n!=packetSize :
+                i>=count || n!=HEADER+TAG+Math.min(payload,size-i*payload))return 0;
         // Socket traffic includes late parity for pictures already released.
         datagramBytes+=n;
         if(fec)parityBytes+=n;
@@ -673,11 +714,11 @@ final class DirectVideo implements Closeable {
                 if(picture.parity==null)picture.parity=new byte[stripes][];
                 picture.parity[~i]=plain.clone();
             }else{
-                System.arraycopy(plain,0,picture.data,i*PAYLOAD,bytes);
+                System.arraycopy(plain,0,picture.data,i*payload,bytes);
                 picture.have.set(i);
                 picture.received++;
             }
-            if(picture.parity!=null)picture.recover(fec?~i:i%stripes);
+            if(picture.parity!=null)picture.recover(fec?~i:i%stripes,payload);
             if(picture.received==count)picture.complete=System.nanoTime();
             return id;
         }catch(AEADBadTagException invalid){return 0;}

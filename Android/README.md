@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.64.0 viewer with the Windows 0.74.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.65.0 viewer with the Windows 0.75.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.64.0 over versions 0.1.1 through 0.63.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.65.0 over versions 0.1.1 through 0.64.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -41,7 +41,7 @@ For a weak mobile signal, leave automatic quality on in **Settings** on the PC. 
 
 If the first UDP check fails, the phone retries while video plays through the relay. With HEVC enabled, the phone starts looking for a new route while waiting for the first relay picture. It negotiates the same timing and recovery features for either starting route. If fresh fragments of the expected picture arrive during recovery, the phone gives them up to 180 ms to finish within the existing 800 ms limit. After a direct stream drops to the relay, the phone tests that path again. Two successful checks allow direct video to resume. **Copy logs** shows the picture where each switch occurred. If Internet playback from a saved PC times out or the socket connection breaks, the app tries one fresh connection while open. Cancel or leave the app to stop it.
 
-Open **Settings → Connection** to adjust direct video and packet recovery for future sessions. **Direct video** is on by default. For Internet sessions, both devices check their public addresses using [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) and share their public and local addresses with each other over the paired connection. If the UDP checks succeed, video travels directly. Control stays on the encrypted relay. If UDP is blocked or stops working, the app uses the relay for video too.
+Open **Settings → Connection** to adjust direct video and packet recovery for future sessions. **Direct video** is on by default. For Internet sessions, both devices check their public addresses using [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) and share their public and local addresses with each other over the paired connection. If the UDP checks succeed, video travels directly. If those checks fail, Arcsec tests whether the existing iroh connection can carry video packets separately from the control stream. Look for **iroh datagrams** in the stats. This route can still pass through a relay. If neither packet route works, Arcsec sends video on the encrypted stream.
 
 **Recover lost packets** lets the phone rebuild one missing fragment per group without a round trip. Windows protects startup, keyframes and large pictures. On a struggling connection at up to 5 Mb/s it also prioritizes small pictures with two to five fragments. At 3 Mb/s or higher, Windows 0.35.0 also uses available parity credit for HEVC pictures with six to twelve fragments. Clear the option to save mobile data. The phone acknowledges complete pictures immediately and repeats the latest acknowledgment during short pauses. During motion at 50 fps or higher with a measured round trip of at most 80 ms, the first repeat can go out after 40 ms of silence. A pause of 50 ms between fragments can also trigger a repeat. Only decoder feedback can refresh existing control permission.
 
@@ -112,7 +112,7 @@ To share a screenshot of the desktop or Stats, enable **Allow screenshots** unde
 
 With Windows 0.74.0, **Motion** shows the session's rendered frame rate outside confirmed desktop pauses. Windows reports when it skips unchanged pictures. After at least 75 ms of skipped capture slots, the viewer excludes the idle interval and its refresh from the motion rate. Delays of 50 ms or more beyond the expected refresh still count as stalls. **Surface fps** includes idle time. Both measurements use Android's display callbacks.
 
-If Internet playback stays on the relay, **Copy connection details** lists failed direct UDP checks by stage and count. This includes mapping failures on either device, challenges that never verified and replies the PC did not confirm. The report omits addresses and session keys.
+If Internet playback stays on the relay, **Copy connection details** lists failed direct UDP checks by stage and count. This includes mapping failures on either device, whether the PC received an authenticated knock, whether the phone saw a challenge and whether the PC confirmed the reply. When using iroh datagrams, the UDP counters include these packets and kernel timestamps measure their arrival at the phone’s local bridge socket. The report omits addresses and session keys.
 
 During a session, choose **Show stats** and then **Copy logs** on the toolbar. After a disconnect or failed attempt, use **Settings → Copy connection details**. Copy before trying another connection. Only the latest attempt is kept in memory, and closing the app process clears it.
 

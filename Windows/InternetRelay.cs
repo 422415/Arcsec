@@ -13,6 +13,8 @@ internal sealed class InternetRelay : IAsyncDisposable
     private static extern int arcsec_host(byte[] seed, byte[] access, ushort port, [Out] byte[] id);
     [DllImport("arcsec_net", CallingConvention = CallingConvention.Cdecl)]
     private static extern void arcsec_stop();
+    [DllImport("arcsec_net", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern ushort arcsec_media(ushort bridge, ushort app, ushort udp);
 
     public TcpListener Listener { get; } = new(IPAddress.Loopback, 0);
     public byte[] Ticket { get; } = new byte[48];

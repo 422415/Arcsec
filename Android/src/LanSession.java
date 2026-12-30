@@ -209,9 +209,12 @@ final class LanSession implements Closeable {
         log.event(tlsStep);
         SSLSocket tls=(SSLSocket)context.getSocketFactory().createSocket(socket,target.getHostString(),target.getPort(),true);
         tls.setEnabledProtocols(internet?new String[]{"TLSv1.3"}:new String[]{"TLSv1.3","TLSv1.2"});
-        // Only a mutually authenticated LAN connection can provision a route.
-        // Hosts without this extension still send the original approval byte.
-        if(!internet && saved!=null){
+        // Hosts without these extensions keep the original handshake.
+        if(internet && tryDirectVideo){
+            SSLParameters parameters=tls.getSSLParameters();
+            parameters.setApplicationProtocols(new String[]{"arcsec-media/1"});
+            tls.setSSLParameters(parameters);
+        }else if(!internet && saved!=null){
             SSLParameters parameters=tls.getSSLParameters();
             parameters.setApplicationProtocols(new String[]{"arcsec-saved/1"});
             tls.setSSLParameters(parameters);
@@ -261,10 +264,15 @@ final class LanSession implements Closeable {
             step("Checking direct video route");
             tls.setSoTimeout(6500);
             DirectVideo path=DirectVideo.open(in,out,allowLocalVideo,log);
+            if(path==null && "arcsec-media/1".equals(tls.getApplicationProtocol())){
+                log.event("Checking iroh video datagrams");
+                path=DirectVideo.openIroh(in,out,socket,log);
+            }
             media=path;
             if(path==null)retryAt=System.nanoTime()+(preferHevc?0:1_000_000_000L);
             if(socket.isClosed() && path!=null)path.close();
-            log.event(path==null?"Direct video unavailable, using relay":"Encrypted UDP video via "+path.route);
+            log.event(path==null?"Datagram video unavailable, using relay":
+                path.iroh?"Encrypted video via iroh datagrams":"Encrypted UDP video via "+path.route);
         }else if(internet && !once && tryDirectReceipts)openDirectReceipts();
         step("Streaming the desktop");
         tls.setSoTimeout(6500);
@@ -356,7 +364,7 @@ final class LanSession implements Closeable {
             checking=CompletableFuture.supplyAsync(attempt::verify);
         }else if(marker==-1 && checking!=null){
             int route=in.readUnsignedByte();
-            var result=attempt.finish(route,route!=0 && checking.join());
+            var result=attempt.finish(route,route>0 && route<128 && checking.join());
             if(result!=null){
                 if(samplePaths)result.probes=log;
                 result.startHandoff(number+1,false);
@@ -867,7 +875,8 @@ final class LanSession implements Closeable {
 
     String videoRoute(){
         DirectVideo path=media;
-        return path!=null && !onRelay?"UDP · "+path.route:tryLanVideo?"TCP · local network":tryDirectVideo?"Relay":"";
+        return path!=null && !onRelay?(path.iroh?path.route:"UDP · "+path.route):
+                tryLanVideo?"TCP · local network":tryDirectVideo?"Relay":"";
     }
 
     void submitted(long grant,long time) {

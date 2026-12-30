@@ -493,7 +493,12 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
             bool scroll = canScroll && TryScroll(out length);
             if (!scroll)
             {
-                int budget = Math.Min(22, 2000 / (3 * FrameRate()));
+                int rate = FrameRate();
+                // 4K HEVC often finishes just past the normal 5 ms poll.
+                // Collect it within this 8.33 ms slot during a phone scroll.
+                bool scrolling4K = android && useMain420 && profile.Width > Session.MaximumWidth &&
+                    !reducedResolution && rate == 120 && input?.Scrolling == true;
+                int budget = scrolling4K ? 7 : Math.Min(22, 2000 / (3 * rate));
                 int result = NativeVideo.LanEncodeFrameWithBudget(encoder, compressed!, compressed!.Length, budget,
                     out length, out separatePointer);
                 NativeVideo.Check(result);
