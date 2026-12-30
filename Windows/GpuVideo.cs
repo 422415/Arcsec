@@ -379,6 +379,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
             jpeg?.Dispose();
             jpeg = null;
             preferWindowsCapture = null;
+            triedOtherCapture = false;
             firstGpuAttempt = lastGpu = 0;
             sentGpuFrame = false;
             profile = phone.Profile;
@@ -422,7 +423,10 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
         {
             // Route display-loss and capture errors through normal encoder recovery.
             NativeVideo.Check(stagedResult, "Internet capture");
-            preferWindowsCapture ??= profile.MixedText || profile.Scroll || NativeVideo.IsIndirectDisplay(DisplayName);
+            // Desktop Duplication can open without delivering a first frame.
+            // Start high-resolution phone streams on WGC so they keep HEVC.
+            preferWindowsCapture ??= profile.MixedText || profile.Scroll ||
+                (android && profile.Width > Session.MaximumWidth) || NativeVideo.IsIndirectDisplay(DisplayName);
             bool useWindowsCapture = preferWindowsCapture.Value != triedOtherCapture;
             if (encoder == 0 || resizeInPlace)
             {
@@ -531,6 +535,8 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
         }
         catch (Exception error) when (NativeVideo.CanFallBack(error))
         {
+            if (!useHevc && !triedOtherCapture && error is NativeVideoException && (stage == 5 || encoder != 0))
+                return RetryOtherCapture(error.Message);
             if (useMain420)
             {
                 if (CanRetryAt60 && profile.Width > Session.MaximumWidth && error is NativeVideoException)
@@ -548,8 +554,6 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
                 PublishStatus($"HEVC 4:4:4 unavailable ({error.Message}) · Switching to H.264");
                 return null;
             }
-            if (!triedOtherCapture && error is NativeVideoException && (stage == 5 || encoder != 0))
-                return RetryOtherCapture(error.Message);
             if (error is NativeVideoException && CanRetryAt60)
                 return RetryAt60(error.Message);
             return FallBack(encoder == 0 ? $"GPU encoding unavailable ({error.Message})" : error.Message);
@@ -558,9 +562,11 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
         if (Stopwatch.GetElapsedTime(lastGpu == 0 ? firstGpuAttempt : lastGpu) > TimeSpan.FromSeconds(2))
         {
             const string reason = "GPU encoder did not produce a frame.";
+            // Retry capture at the negotiated size and rate before downgrading
+            // HEVC to 60 fps or switching to the 1080p-only AVC encoder.
+            if (!triedOtherCapture) return RetryOtherCapture(reason);
             if (useMain420 && CanRetryAt60 && profile.Width > Session.MaximumWidth) return RetryAt60(reason);
             if (useMain420) { main420Failed = true; return null; }
-            if (!triedOtherCapture) return RetryOtherCapture(reason);
             return CanRetryAt60 ? RetryAt60(reason) : FallBack(reason);
         }
         return null;
