@@ -110,10 +110,10 @@ final class DesktopGesture {
     }
 
     int wheel(float py){
-        // Send quarter detents to smooth-scrolling apps. Windows apps that
+        // Send eighth detents to smooth-scrolling apps. Windows apps that
         // accumulate deltas still get one full 120-unit step per 36 dp.
-        int quarters=(int)((py-wheelY)*4/step);
-        wheelY+=quarters*step/4;
-        return quarters*30;
+        int eighths=(int)((py-wheelY)*8/step);
+        wheelY+=eighths*step/8;
+        return eighths*15;
     }
 }

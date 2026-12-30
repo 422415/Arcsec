@@ -38,8 +38,8 @@ public final class DesktopControlsTest {
         check(g.mode==TAP);
         g.begin(100,200,0,7,TAP);
         check(g.move(104,190,false)==SCROLL && g.wheel(190)==-30);
-        check(g.wheel(189)==0 && g.wheel(156)==-90);
-        check(g.wheel(127)==-120 && g.wheel(164)==120);
+        check(g.wheel(189)==0 && g.wheel(186)==-15 && g.wheel(156)==-90);
+        check(g.wheel(127)==-105 && g.wheel(164)==120);
         g.pair(104,164,105,244,7);
         check(g.mode==SCROLL && g.wheel(204)==0 && g.wheel(240)==120);
         g.begin(100,200,0,7,TAP);
@@ -65,7 +65,7 @@ public final class DesktopControlsTest {
         g.pair(100,120,100,200,7);
         check(g.movePair(100,100,100,200)==TWO);
         check(g.movePair(100,84,100,192)==SCROLL);
-        check(g.movePair(100,28,100,192)==SCROLL && g.wheel(110)==-150);
+        check(g.movePair(100,28,100,192)==SCROLL && g.wheel(110)==-165);
         g.lift(100,28);
         check(g.move(100,10,true)==IDLE);
         g.begin(60,200,0,7,TAP);

@@ -10,6 +10,7 @@ import java.util.Base64;
 
 final class InternetPeer {
     private static native int dial(byte[] ticket);
+    static native int media(int bridge,int app,int udp);
 
     static byte[] decode(String code) throws IOException {
         if(!code.startsWith("ARC2.") || !code.substring(5).matches("[A-Za-z0-9_-]{64}"))

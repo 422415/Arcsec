@@ -19,7 +19,7 @@ internal sealed class DirectReceipts : IDisposable
 
     public static async Task<DirectReceipts?> OpenAsync(SslStream tls, bool video, CancellationToken stop,
         byte[]? retryCandidates = null, Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask>? write = null,
-        (IPAddress Host, IPAddress Viewer)? lan = null)
+        (IPAddress Host, IPAddress Viewer)? lan = null, bool detailed = false)
     {
         DirectReceipts? direct = null;
         IPEndPoint? address = null;
@@ -65,7 +65,8 @@ internal sealed class DirectReceipts : IDisposable
                     await write(refusal, stop);
                     return null;
                 }
-                direct!.Video = await DirectVideo.NegotiateAsync(write, direct.socket, direct.key, address, candidates, stop);
+                direct!.Video = await DirectVideo.NegotiateAsync(write, direct.socket, direct.key, address, peer,
+                    DirectVideo.Endpoint(candidates.AsSpan(6)), stop, detailed);
                 if (direct.Video is null) return null;
             }
             else if (address is null)
@@ -74,6 +75,43 @@ internal sealed class DirectReceipts : IDisposable
                 return null;
             }
             else if (!await direct!.OfferAsync(tls, address, stop)) return null;
+            var connected = direct;
+            direct = null;
+            return connected;
+        }
+        finally { direct?.Dispose(); }
+    }
+
+    // Both sides opt in over authenticated TLS after the independent UDP
+    // mapping fails. Only the local transport can choose the bridge port.
+    internal static async Task<DirectReceipts?> OpenIrohAsync(SslStream tls, TcpClient client,
+        Func<ushort, ushort, ushort, ushort> bind, CancellationToken stop)
+    {
+        var available = new byte[1];
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        await tls.ReadExactlyAsync(available, timeout.Token);
+        if (available[0] != 1) return null;
+        DirectReceipts? direct = null;
+        try
+        {
+            ushort port = 0;
+            try
+            {
+                direct = new DirectReceipts(new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)));
+                port = bind((ushort)((IPEndPoint)client.Client.RemoteEndPoint!).Port,
+                    (ushort)((IPEndPoint)client.Client.LocalEndPoint!).Port,
+                    (ushort)((IPEndPoint)direct.socket.Client.LocalEndPoint!).Port);
+            }
+            catch (SocketException) { }
+            if (port <= 1023 || !AesGcm.IsSupported)
+            {
+                await tls.WriteAsync(new byte[76], stop);
+                return null;
+            }
+            direct!.Video = await DirectVideo.NegotiateAsync(tls.WriteAsync, direct.socket, direct.key,
+                null, new IPEndPoint(IPAddress.Loopback, port), null, stop, detailed: true);
+            if (direct.Video is null) return null;
             var connected = direct;
             direct = null;
             return connected;
@@ -241,7 +279,7 @@ internal sealed class DirectReceipts : IDisposable
 
 // Verify direct video alongside TLS playback, either on the saved LAN
 // connection or after an Internet route failed. Only the picture writer writes TLS.
-internal sealed class DirectRetry((IPAddress Host, IPAddress Viewer)? lan = null) : IDisposable
+internal sealed class DirectRetry((IPAddress Host, IPAddress Viewer)? lan = null, bool detailed = false) : IDisposable
 {
     private readonly Channel<byte[]> attempts = Channel.CreateBounded<byte[]>(1);
     private readonly byte[] candidate = new byte[12];
@@ -292,7 +330,7 @@ internal sealed class DirectRetry((IPAddress Host, IPAddress Viewer)? lan = null
             while (true)
             {
                 var addresses = await attempts.Reader.ReadAsync(stop);
-                active = await DirectReceipts.OpenAsync(tls, true, stop, addresses, QueueAsync, lan);
+                active = await DirectReceipts.OpenAsync(tls, true, stop, addresses, QueueAsync, lan, detailed);
                 if (active?.Video is { } video)
                 {
                     attach(video);

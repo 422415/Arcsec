@@ -98,7 +98,7 @@ public static class Session
         bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null,
         Func<FramePointer?>? readCaret = null, TcpClient? acceptedClient = null, byte[]? internetTicket = null,
         Action<int, int, int, int>? setAndroidVideo = null, int savedLanPrefix = 0,
-        Func<bool>? skippedIdle = null)
+        Func<bool>? skippedIdle = null, Func<ushort, ushort, ushort, ushort>? bindMedia = null)
     {
         bool internetInvite = invitation is { IsInternet: true };
         if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
@@ -126,6 +126,7 @@ public static class Session
             device?.PeerFingerprint?.Length != 32 || internetTicket.Length != 48))
             throw new InvalidOperationException("Only a saved LAN viewer can receive an Internet code.");
         var setupProtocol = new SslApplicationProtocol("arcsec-saved/1");
+        var mediaProtocol = new SslApplicationProtocol("arcsec-media/1");
         var credentials = SslStreamCertificateContext.Create(invitation?.Certificate ?? device!.Identity,
             additionalCertificates: null, offline: true);
         RemoteCertificateValidationCallback? validateViewer = device is null ? null
@@ -165,7 +166,8 @@ public static class Session
                     ServerCertificateContext = credentials, EnabledSslProtocols = internet ? SslProtocols.Tls13 : Protocols,
                     AllowRenegotiation = false, AllowTlsResume = !internet && device is null,
                     ClientCertificateRequired = device is not null,
-                    ApplicationProtocols = internetTicket is null ? null : [setupProtocol],
+                    ApplicationProtocols = internetTicket is not null ? [setupProtocol] :
+                        internet && bindMedia is not null ? [mediaProtocol] : null,
                     CertificateChainPolicy = device is null ? null : PinnedChainPolicy()
                 }, handshake.Token);
                 if (device is not null && !tls.IsMutuallyAuthenticated)
@@ -226,12 +228,15 @@ public static class Session
             if (internetTicket is not null && tls.NegotiatedApplicationProtocol == setupProtocol)
                 await tls.WriteAsync(internetTicket, stop);
             int viewerDrawsPointer = 0;
-            using var direct = directRequested ? await DirectReceipts.OpenAsync(tls, directVideo, stop) : null;
+            bool mediaProtocolEnabled = directVideo && tls.NegotiatedApplicationProtocol == mediaProtocol;
+            using var direct = directRequested ? await DirectReceipts.OpenAsync(tls, directVideo, stop,
+                detailed: mediaProtocolEnabled) ?? (mediaProtocolEnabled
+                    ? await DirectReceipts.OpenIrohAsync(tls, client, bindMedia!, stop) : null) : null;
             // A saved phone can offer a local UDP port while the first TLS
             // pictures are playing. Use the authenticated socket's addresses.
             using var retry = !internet && invitation is null && setAndroidVideo is not null
                 ? new DirectRetry((bound.Address, peer))
-                : directVideo && direct is null ? new DirectRetry() : null;
+                : directVideo && direct is null ? new DirectRetry(detailed: mediaProtocolEnabled) : null;
             var receipts = new VideoReceipts(internet, direct?.Video) {
                 Retry = retry, RequestKeyFrame = requestKeyFrame, StageLatest = stageLatest, ReadCaret = readCaret,
                 SkippedIdle = skippedIdle

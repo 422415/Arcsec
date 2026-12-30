@@ -67,14 +67,15 @@ final class FramePacer {
             steady=0;
             budget=0;
             if(queued>=2 && now-lastTarget<slot){
-                // At high refresh, a small decode burst can finish just before
-                // the next slot. Keep that slot if the picture is still fresh.
+                // During a small burst allow one pending high-refresh slot.
+                // Bound receipt-to-release time even when decoding ran late.
                 long wait=lastTarget+slot-now;
-                if(fps<=60 || refresh>10_000_000L || queued>2 || wait>slot/2 ||
+                if(fps<=60 || refresh>10_000_000L || queued>2 || lastTarget>now ||
                         age+wait>16_000_000L)return BUSY;
                 lastTarget+=slot;
                 return wait;
             }
+            if(fps>60 && refresh<=10_000_000L && lastTarget>now)return lastTarget-now;
             lastTarget=now;
             return 0;
         }
