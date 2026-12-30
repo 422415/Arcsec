@@ -35,17 +35,24 @@ internal static class PairedDeviceTests
         listener = Start();
         try
         {
+            var oldAddress = local.GetAddressBytes();
+            oldAddress[3] = oldAddress[3] == 43 ? (byte)44 : (byte)43;
             for (int attempt = 0; attempt < 2; ++attempt)
             {
                 bool auto = attempt == 1;
                 int approvals = 0, releases = 0;
                 var grant = new InputGrant(_ => throw new Exception("Unexpected test input."), () => releases++);
-                var server = Session.ShareAsync(listener, local, null, (_, _) => {
+                // First reconnect after a DHCP change. The wrong certificates
+                // must still fail before approval, even on the paired subnet.
+                var savedAddress = attempt == 0 ? new IPAddress(oldAddress) : local;
+                var server = Session.ShareAsync(listener, savedAddress, null, (peer, _) => {
+                    Ensure(peer.Equals(local), "Approval must show the viewer's actual address.");
                     approvals++;
                     if (auto) grant.Allow();
                     return Task.FromResult(true);
                 }, () => new VideoFrame(FrameCodec.Jpeg, pixels), timeout.Token, grant: grant,
-                    device: new DeviceAccess(host, rememberedViewer), internetTicket: RandomNumberGenerator.GetBytes(48));
+                    device: new DeviceAccess(host, rememberedViewer), internetTicket: RandomNumberGenerator.GetBytes(48),
+                    savedLanPrefix: 24);
                 if (attempt == 0)
                 {
                     await RejectAsync(null);
@@ -61,7 +68,22 @@ internal static class PairedDeviceTests
             }
         }
         finally { listener.Stop(); }
-        Console.WriteLine("PASS one-time device enrollment, mutual pinning, and repeat code-free sessions");
+        Console.WriteLine("PASS one-time enrollment, mutual pinning across a DHCP change, and repeat code-free sessions");
+
+        using (var lan = Start())
+        using (var phone = new TcpClient())
+        {
+            var otherSubnet = local.GetAddressBytes();
+            otherSubnet[2] ^= 1;
+            await phone.ConnectAsync((IPEndPoint)lan.LocalEndpoint, timeout.Token);
+            using var accepted = await lan.AcceptTcpClientAsync(timeout.Token);
+            bool blocked = false;
+            await Session.ShareAsync(lan, new IPAddress(otherSubnet), null,
+                (_, _) => throw new Exception("Unexpected approval from outside the paired subnet."),
+                () => null, timeout.Token, text => blocked = text.StartsWith("Blocked connection"),
+                device: new DeviceAccess(host, rememberedViewer), acceptedClient: accepted, savedLanPrefix: 24);
+            Ensure(blocked, "A saved viewer address change must stay on the paired subnet.");
+        }
 
         using (var lan = Start())
         using (var phone = new TcpClient())

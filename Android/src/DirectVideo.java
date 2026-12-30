@@ -94,12 +94,15 @@ final class DirectVideo implements Closeable {
     }
 
     // RFC 8489 Binding. Accept only the response to this socket's request.
-    private static void discover(DatagramSocket socket,ByteBuffer candidates) throws IOException {
+    private static void discover(DatagramSocket socket,ByteBuffer candidates,boolean allowLocal) throws IOException {
         Inet4Address server=null;
         for(InetAddress ip:InetAddress.getAllByName("stun.cloudflare.com"))
             if(ip instanceof Inet4Address){server=(Inet4Address)ip;break;}
         if(server==null)return;
         var target=new InetSocketAddress(server,3478);
+        // The iroh TLS socket ends at 127.0.0.1. Use the video socket's
+        // outgoing interface for the local candidate, including on retries.
+        socket.connect(target);
         byte[] tx=new byte[12];new SecureRandom().nextBytes(tx);
         byte[] request=ByteBuffer.allocate(20).putInt(0x00010000).putInt(COOKIE).put(tx).array();
         socket.send(new DatagramPacket(request,request.length,target));
@@ -117,16 +120,19 @@ final class DirectVideo implements Closeable {
                 b.getShort();
                 short port=(short)(b.getShort()^(COOKIE>>>16));
                 candidates.putInt(b.getInt()^COOKIE).putShort(port);
+                InetAddress local=socket.getLocalAddress();
+                if(allowLocal && local instanceof Inet4Address && local.isSiteLocalAddress())
+                    put(candidates,local,socket.getLocalPort());
                 return;
             }
             b.position(b.position()+padded);
         }
     }
 
-    static DirectVideo open(DataInputStream in,OutputStream out,InetAddress local,boolean allowLocal)
+    static DirectVideo open(DataInputStream in,OutputStream out,boolean allowLocal)
             throws IOException {
         try(var attempt=new Candidate()){
-            attempt.gather(local,allowLocal);
+            attempt.gather(allowLocal);
             out.write(attempt.candidates.array());
             in.readFully(attempt.offer);
             if(!attempt.offered())return null;
@@ -157,15 +163,14 @@ final class DirectVideo implements Closeable {
             }catch(IOException | SecurityException unavailable){close();}
         }
 
-        void gather(InetAddress local,boolean allowLocal){
+        void gather(boolean allowLocal){
             try {
                 var s=new DatagramSocket();
                 socket=s;
                 if(closed){s.close();return;}
                 s.setReceiveBufferSize(1024*1024);
-                discover(s,candidates);
-                if(candidates.position()==6 && allowLocal && local instanceof Inet4Address && local.isSiteLocalAddress())
-                    put(candidates,local,s.getLocalPort());
+                discover(s,candidates,allowLocal);
+                s.disconnect(); // Keep the bound port, allow the PC's challenges.
             }catch(IOException | SecurityException unavailable){Arrays.fill(candidates.array(),(byte)0);}
         }
 

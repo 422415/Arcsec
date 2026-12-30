@@ -94,7 +94,7 @@ public static class Session
         Action? allowLargeHevc444 = null, NearbyPairing? nearby = null, Action<bool>? setHevc420 = null,
         bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null,
         bool trialShortRefresh = false, Func<FramePointer?>? readCaret = null, TcpClient? acceptedClient = null, byte[]? internetTicket = null,
-        Action<int, int, int, int>? setAndroidVideo = null)
+        Action<int, int, int, int>? setAndroidVideo = null, int savedLanPrefix = 0)
     {
         bool internetInvite = invitation is { IsInternet: true };
         if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
@@ -126,6 +126,11 @@ public static class Session
             additionalCertificates: null, offline: true);
         RemoteCertificateValidationCallback? validateViewer = device is null ? null
             : (_, certificate, _, _) => MatchesCertificate(certificate, device.PeerFingerprint);
+        // A DHCP lease can change on the original LAN. Only a saved, pinned
+        // viewer may try mutual TLS from another address on that same subnet.
+        bool savedOnLan = !internet && invitation is null &&
+            device is { PeerFingerprint.Length: 32, RememberPeer: null } &&
+            NearbyPairing.SameNetwork(bound.Address, expectedViewer!, savedLanPrefix);
 
         do
         {
@@ -135,9 +140,10 @@ public static class Session
             var peer = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
             if (internet ? !peer.Equals(IPAddress.Loopback)
                 : nearby is not null ? !NearbyPairing.SameNetwork(bound.Address, peer, nearby.PrefixLength)
-                : !peer.Equals(expectedViewer) || !LanAddress.IsPrivate(peer))
+                : !peer.Equals(expectedViewer) && !(savedOnLan &&
+                    NearbyPairing.SameNetwork(bound.Address, peer, savedLanPrefix)))
             {
-                if (nearby is null) report?.Invoke($"Blocked connection from {peer}. This invitation expects {expectedViewer}.");
+                if (nearby is null) report?.Invoke($"Blocked connection from {peer}. Expected viewer at {expectedViewer}.");
                 continue;
             }
 

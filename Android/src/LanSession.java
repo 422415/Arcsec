@@ -93,7 +93,7 @@ final class LanSession implements Closeable {
             return "Couldn’t reach the saved PC. On the PC, open Share this PC and choose Start sharing. When it says Ready, tap Connect again.";
         if(APPROVAL.equals(tlsStep))
             return "The connection closed before viewing was approved. Tap Connect again and choose Allow viewing on the PC within 30 seconds.";
-        return tlsStep+" failed. Check that this phone’s address matches the paired device on the PC.";
+        return tlsStep+" failed. Check that the saved PC is sharing on this network and no other viewer is connected.";
     }
 
     String tlsFailure(SSLException error) {
@@ -259,7 +259,7 @@ final class LanSession implements Closeable {
         if(internet && tryDirectVideo){
             step("Checking direct video route");
             tls.setSoTimeout(6500);
-            DirectVideo path=DirectVideo.open(in,out,socket.getLocalAddress(),allowLocalVideo);
+            DirectVideo path=DirectVideo.open(in,out,allowLocalVideo);
             media=path;
             if(path==null)retryAt=System.nanoTime()+(preferHevc?0:1_000_000_000L);
             if(socket.isClosed() && path!=null)path.close();
@@ -313,7 +313,7 @@ final class LanSession implements Closeable {
             var attempt=new DirectVideo.Candidate();
             retry=attempt;
             if(socket.isClosed()){attempt.close();return;}
-            gathering=CompletableFuture.runAsync(()->attempt.gather(socket.getLocalAddress(),allowLocalVideo));
+            gathering=CompletableFuture.runAsync(()->attempt.gather(allowLocalVideo));
             return;
         }
         if(gathering==null || !gathering.isDone())return;
