@@ -308,7 +308,8 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             // those pictures to 120 fps or count repair bytes as demand.
             bool scrolling = scrollPictures == WindowSize && windowSeconds > 14.4 / FramesPerSecond;
             double wireMbps = (measured || scrolling) ? windowWireBytes * 8e-6 / windowSeconds : 0;
-            double scrollMbps = scrolling ? windowBytes * 8e-6 / windowSeconds : 0;
+            double scrollMbps = scrollPictures == WindowSize && (scrolling || measured)
+                ? windowBytes * 8e-6 / windowSeconds : 0;
             if (measured)
             {
                 double overhead = Math.Max(0, windowWireBytes - windowBytes) * 8e-6 / windowSeconds;
@@ -370,8 +371,15 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 // Do not raise the rate while recovery traffic alone
                 // pushes the stream materially over its current budget.
                 bool starting = delivery.DirectMedia && BitrateMbps is >= InternetStartupMbps and < InternetBitrateMbps;
-                bool scrollProbe = scrollMbps >= 1 && wireMbps >= scrollMbps &&
-                    wireMbps <= Math.Min(BitrateMbps, scrollMbps * 1.2);
+                // Recover from a cellular cut during sustained 4K swipes.
+                // Require fresh feedback and price the actual scroll cadence,
+                // including repairs. A short burst after a stall cannot qualify.
+                bool withinBudget = wireMbps >= scrollMbps && wireMbps <= Math.Min(BitrateMbps, scrollMbps * 1.2);
+                bool cleanSwipe = FramesPerSecond == 120 && !ReducedResolution && BitrateMbps < InternetBitrateMbps &&
+                    scrollMbps >= .75 && windowSeconds <= WindowSize / 45.0 && withinBudget && drained &&
+                    clear >= 10 && clearReceipts >= 8 && blocked == 0 && !queueGrew && !clusteredOutage &&
+                    backoffPictures == 0 && recentOutage == 0;
+                bool scrollProbe = cleanSwipe || (scrolling && scrollMbps >= 1 && withinBudget);
                 bool canProbe = restoring ? drained : starting && FramesPerSecond == fpsLimit
                     ? drained && ((measured && (busy || wireMbps >= 1)) || scrollProbe)
                     : scrolling && FramesPerSecond == fpsLimit ? drained && scrollProbe && scrollMbps >= BitrateMbps * .65
@@ -410,7 +418,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                         stableWindows = 0;
                     }
                 }
-                else if (CanAdjustBitrate && restoring && drained && stableWindows >= 4 + extraWindows &&
+                else if (CanAdjustBitrate && restoring && drained && stableWindows >= (cleanSwipe ? 2 : 4) + extraWindows &&
                     (recentOutage == 0 || (BitrateMbps < outageFloor && backoffPictures == 0)))
                 {
                     // Restore HEVC at the proven rate. Avoid raising the
@@ -431,7 +439,8 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     // Keep the same clear-route climb from 3 to 5 Mb/s, with
                     // a smaller change while the first HEVC frames settle.
                     bool halfStep = starting && delivery.Codec == FrameCodec.Hevc420 && fpsLimit >= 50;
-                    if (stableWindows >= (highRateProbe ? 20 : halfStep ? 5 : 10) + extraWindows)
+                    int probeWindows = highRateProbe ? 20 : !halfStep ? 10 : cleanSwipe ? 3 : 5;
+                    if (stableWindows >= probeWindows + extraWindows)
                     {
                         double step = highRateProbe || halfStep ? .5 : 1;
                         BitrateMbps = Math.Min(12, BitrateMbps + (cautiousIncrease ? step / 2 : step));

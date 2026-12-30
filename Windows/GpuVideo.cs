@@ -65,6 +65,8 @@ internal static class NativeVideo
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int LanWaitForScrollFrame(nint encoder, int fps);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int LanSubmitScrollFrame(nint encoder);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void LanWaitForInteractiveFrame(nint encoder, ref long press100ns);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int LanConfirmUnchanged(nint encoder);
@@ -245,11 +247,14 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     private bool cursorHidden, cursorSwitchUnavailable;
     private bool HideCursor => !cursorSwitchUnavailable && input?.LocalCursor == true;
 
+    private bool HighRateScroll => android && useMain420 && profile.Width > Session.MaximumWidth &&
+        !reducedResolution && FrameRate() == 120 && input?.Scrolling == true;
+
     public bool WaitForSource()
     {
-        // After a suppressed slot during a gesture, wake on the next WGC
-        // surface. A successful capture goes back to normal rate limiting.
-        if (android && useMain420 && SkippedIdle && encoder != 0 && sentGpuFrame && encoderRate is 60 or 120 &&
+        // At 4K120 use the WGC wakeup on every scroll slot. The native
+        // capture clock also gates early arrivals after a successful input.
+        if (android && useMain420 && (SkippedIdle || HighRateScroll) && encoder != 0 && sentGpuFrame && encoderRate is 60 or 120 &&
             FrameRate() == encoderRate && input?.Scrolling == true)
         {
             stop.ThrowIfCancellationRequested();
@@ -300,6 +305,13 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     // Called on the capture thread. Hardware that declines a refresh keeps
     // its normal reference chain and the viewer continues repairing it.
     private int stagedResult;
+    public void SubmitScrollFrame()
+    {
+        if (!HighRateScroll || encoder == 0 || stagedResult < 0 || stop.IsCancellationRequested) return;
+        DesktopCapture.RequireInteractiveDesktop();
+        stagedResult = NativeVideo.LanSubmitScrollFrame(encoder);
+    }
+
     public void StageLatest()
     {
         if (!internet || encoder == 0 || useHevc || stagedResult < 0) return;
@@ -498,9 +510,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
                 int rate = FrameRate();
                 // Use the remainder of the 8.33 ms slot for a 4K scroll.
                 // Poll returns as soon as the encoder produces a picture.
-                bool scrolling4K = android && useMain420 && profile.Width > Session.MaximumWidth &&
-                    !reducedResolution && rate == 120 && input?.Scrolling == true;
-                int budget = scrolling4K ? 8 : Math.Min(22, 2000 / (3 * rate));
+                int budget = HighRateScroll ? 8 : Math.Min(22, 2000 / (3 * rate));
                 int result = NativeVideo.LanEncodeFrameWithBudget(encoder, compressed!, compressed!.Length, budget,
                     out length, out separatePointer);
                 NativeVideo.Check(result);

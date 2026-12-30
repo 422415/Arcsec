@@ -109,8 +109,8 @@ final class Diagnostics {
         for(Gap g:pathGaps)if(!g.relay && g.after<0 && now>=g.arrived)g.after=now-g.arrived;
     }
 
-    synchronized boolean idleAfter(int picture,long now){
-        return picture>0 && picture==idlePicture && now>=relayPulse && now-relayPulse<=80_000_000L;
+    synchronized int idleThrough(long now){
+        return now>=relayPulse && now-relayPulse<=80_000_000L?idlePicture:0;
     }
 
     synchronized void udpPulse(long now,long roundTrip){

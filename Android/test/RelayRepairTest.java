@@ -666,14 +666,37 @@ public final class RelayRepairTest {
         }
     }
 
+    private static void idleCopy() throws Exception {
+        var local=InetAddress.getLoopbackAddress();
+        try(var session=new LanSession();var host=new DatagramSocket(0,local);var udp=new DatagramSocket(0,local)){
+            udp.connect(host.getLocalSocketAddress());
+            udp.setSoTimeout(20);
+            var ctor=DirectVideo.class.getDeclaredConstructor(DatagramSocket.class,byte[].class,int.class);
+            ctor.setAccessible(true);
+            var path=ctor.newInstance(udp,new byte[76],3);
+            path.fastRepair=true;
+            path.probes=session.log;
+            path.feedback(120,42);
+            var reply=new ByteArrayOutputStream();
+            picture(new DataOutputStream(reply),2,false);
+            set(session,"in",new DataInputStream(new ByteArrayInputStream(reply.toByteArray())));
+            set(session,"out",new ByteArrayOutputStream());
+            // Windows went idle after 2 but the phone has only seen 1.
+            session.log.relayPulse(100,System.nanoTime(),2);
+            byte[] copy=path.read(2,session);
+            if(copy==null || copy[12]!=2 || path.copyWins!=1 || System.nanoTime()-path.timing.started>=180_000_000L)
+                throw new AssertionError("Announced frame waited for the idle refresh");
+        }
+    }
+
     private static void desktopActivity(){
         long ms=1_000_000L,t=System.nanoTime();
         var d=new Diagnostics();
         d.relayPulse(100,t,7);
-        if(!d.idleAfter(7,t+30*ms) || d.idleAfter(8,t+30*ms) || d.idleAfter(7,t+100*ms))
-            throw new AssertionError("Idle hint must match the previous picture and expire");
+        if(d.idleThrough(t+30*ms)!=7 || d.idleThrough(t+100*ms)!=0)
+            throw new AssertionError("Idle hint must identify the last sent picture and expire");
         d.relayPulse(150,t+50*ms);
-        if(d.idleAfter(7,t+51*ms))throw new AssertionError("Active pulse did not clear idle hint");
+        if(d.idleThrough(t+51*ms)!=0)throw new AssertionError("Active pulse did not clear idle hint");
         byte[] timing=ByteBuffer.allocate(12).putShort(4,(short)1800).put(8,(byte)100).array();
         for(int offset:new int[]{0,10,190,200,480,490}){
             long now=t+offset*ms;
@@ -841,6 +864,7 @@ public final class RelayRepairTest {
         System.out.println("PASS adding a PC requires a pinned route and private LAN address");
         relayFirst();
         desktopActivity();
+        idleCopy();
         pairedPaths();
         long live=silentUdp(true,true), quiet=silentUdp(false,false), shared=silentUdp(false,true);
         if(live<320 || quiet<420 || live>=quiet || shared<560 || shared>=700)
