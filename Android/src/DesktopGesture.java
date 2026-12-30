@@ -110,10 +110,10 @@ final class DesktopGesture {
     }
 
     int wheel(float py){
-        // Send eighth detents to smooth-scrolling apps. Windows apps that
-        // accumulate deltas still get one full 120-unit step per 36 dp.
-        int eighths=(int)((py-wheelY)*8/step);
-        wheelY+=eighths*step/8;
-        return eighths*15;
+        // Send smaller movements on slow swipes without changing travel.
+        // Keep the fractional distance for the next touch sample.
+        int ticks=(int)((py-wheelY)*24/step);
+        wheelY+=ticks*step/24;
+        return ticks*5;
     }
 }

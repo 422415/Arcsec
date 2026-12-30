@@ -1129,6 +1129,15 @@ Check(Session.DeliveryBudgetFull(false, 150, 3, 110, 40_000) &&
     Session.DeliveryBudgetFull(false, 150, 3, 200, 5_000), "bound relay backlog even on slow routes");
 var hevcTrial = new VideoAdaptation(VideoProfile.Choices[4], internet: true);
 var hevcMotion = scroll with { Codec = FrameCodec.Hevc420 };
+var scroll120 = new VideoAdaptation(VideoProfile.AndroidChoices.Single(p => p.Height == 2160 && p.FramesPerSecond == 120), internet: true);
+var steadySwipe = hevcMotion with { PictureBytes = 5000, WireBytes = 5400,
+    SendInterval = TimeSpan.FromMilliseconds(30), Scrolling = true };
+for (uint i = 1; i <= 180; ++i)
+    scroll120.Observe(steadySwipe with { ReceiptNumber = i <= 60 ? 1 : i, Scrolling = i <= 120,
+        WireBytes = i is > 60 and <= 120 ? 8500 : 5400 });
+Check(scroll120.BitrateMbps == 3, "stale ACKs, repair overhead and sparse desktop changes cannot earn scroll probes");
+for (uint i = 181; i <= 420; ++i) scroll120.Observe(steadySwipe with { ReceiptNumber = i });
+Check(scroll120.BitrateMbps == 5 && scroll120.FramesPerSecond == 120, "clean 33 fps 4K scrolling restores quality at a 120 fps cap");
 var settlingHevc = new VideoAdaptation(VideoProfile.Choices[4], internet: true) { DeferHevcProbesDuringBackoff = true };
 settlingHevc.EncoderStarted(3.25, true);
 for (uint i = 1; i <= 60; ++i)

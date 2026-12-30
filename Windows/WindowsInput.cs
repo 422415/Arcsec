@@ -13,7 +13,10 @@ internal sealed class WindowsInput(string displayName)
     internal volatile bool Dragging;
     private long lastInput;
     private long lastWheel;
-    internal bool Scrolling => Stopwatch.GetElapsedTime(Volatile.Read(ref lastWheel)) < TimeSpan.FromMilliseconds(150);
+    // Keep capture responsive through the app's short smooth-scroll tail.
+    internal bool Scrolling => Stopwatch.GetElapsedTime(Volatile.Read(ref lastWheel)) < TimeSpan.FromMilliseconds(300);
+    private int wheelEvents;
+    internal int TakeWheelEvents() => Interlocked.Exchange(ref wheelEvents, 0);
     internal bool RecentlyActive => Stopwatch.GetElapsedTime(Volatile.Read(ref lastInput)) < TimeSpan.FromMilliseconds(60);
     private const uint MoveAbsolute = 0xc001U; // MOVE | ABSOLUTE | VIRTUALDESK
     private readonly HashSet<ushort> keys = new();
@@ -75,6 +78,7 @@ internal sealed class WindowsInput(string displayName)
                 break;
             case InputKind.Wheel:
                 Send(Mouse(0, 0, 0x0800, unchecked((uint)(int)(short)input.A)));
+                Interlocked.Increment(ref wheelEvents);
                 Volatile.Write(ref lastWheel, Stopwatch.GetTimestamp());
                 break;
             case InputKind.Move:

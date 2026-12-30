@@ -624,14 +624,18 @@ public final class RelayRepairTest {
             byte[] idr=java.util.HexFormat.of().parseHex(
                 "000000016742c02a95a01e0089f97016a020202800001f40000ea60078e1550000000168ce3c800000016588");
             out.writeInt(0);out.writeInt(-3);out.writeInt(12);
-            out.writeInt(0x96000000|idr.length);out.writeLong(0);
+            set(session,"sourceTiming",true);
+            out.writeInt(0xb6000000|idr.length);out.writeLong(0);
             byte[] delivery=new byte[28];delivery[8]=(byte)(128+60);delivery[27]=42;
-            out.write(delivery);out.write(idr);out.flush();
+            out.write(delivery);out.writeByte(0);out.writeLong(0x8203010200010100L);out.write(idr);out.flush();
             session.read(p);
             if(p.id!=4 || p.udp)throw new AssertionError("Lost tagged repair");
             session.read(p);
             if(p.id!=12 || p.udp || path.abandoned!=7 || path.restarts!=1 || p.fps!=60 || p.timing[27]!=42)
                 throw new AssertionError("Incorrect relay restart sequence");
+            session.log.sample(System.nanoTime(),60,3,0,0,0,0);
+            if(!session.log.report().contains("| 2 3 1 2 0 1/1 0 "))
+                throw new AssertionError("Lost source counts or misread the replay body");
             // Leave picture 13 and the switch marker on a stalled relay.
             // A dependent 14 cannot skip it. A self-contained 15 can.
             path.beginReturn();

@@ -45,6 +45,8 @@ internal static class NativeVideo
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern uint LanFrameTiming(nint encoder);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern ulong LanTakeSourceCounts(nint encoder);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int LanCreateHevc444Decoder(out nint decoder);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -373,7 +375,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
         acceptsScroll = delivery.AcceptsScroll;
         acceptsMixedText = delivery.AcceptsMixedText &&
             (profile.Width <= Session.MaximumWidth || delivery.AcceptsLargeMixedText);
-        adaptation?.Observe(delivery);
+        adaptation?.Observe(delivery with { Scrolling = android && input?.Scrolling == true });
     }
 
     private bool CanRetryAt60 => !sentGpuFrame && encoderRate > VideoProfile.StandardGpuFrameRate;
@@ -494,11 +496,11 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
             if (!scroll)
             {
                 int rate = FrameRate();
-                // 4K HEVC often finishes just past the normal 5 ms poll.
-                // Collect it within this 8.33 ms slot during a phone scroll.
+                // Use the remainder of the 8.33 ms slot for a 4K scroll.
+                // Poll returns as soon as the encoder produces a picture.
                 bool scrolling4K = android && useMain420 && profile.Width > Session.MaximumWidth &&
                     !reducedResolution && rate == 120 && input?.Scrolling == true;
-                int budget = scrolling4K ? 7 : Math.Min(22, 2000 / (3 * rate));
+                int budget = scrolling4K ? 8 : Math.Min(22, 2000 / (3 * rate));
                 int result = NativeVideo.LanEncodeFrameWithBudget(encoder, compressed!, compressed!.Length, budget,
                     out length, out separatePointer);
                 NativeVideo.Check(result);
@@ -539,6 +541,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
                 var pointer = separatePointer != 0 ? HostPointer.Read(DesktopCapture.Display(DisplayName).Bounds) : null;
                 var wireCodec = useHevc ? FrameCodec.Hevc444 : useMain420 ? FrameCodec.Hevc420 : FrameCodec.H264;
                 return new VideoFrame(wireCodec, compressed.AsMemory(0, length), pointer) {
+                    SourceCounts = android && useWindowsCapture ? SourceCounts() : 0,
                     MixedText = text, Scroll = scroll, TargetMbps = appliedBitrate,
                     CaptureEncodeTiming = useHevc ? 0 : NativeVideo.LanFrameTiming(encoder)
                 };
@@ -591,6 +594,13 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
             return CanRetryAt60 ? RetryAt60(reason) : FallBack(reason);
         }
         return null;
+    }
+
+    private ulong SourceCounts()
+    {
+        int wheels = Math.Min(127, input?.TakeWheelEvents() ?? 0);
+        int activity = wheels | (input?.Scrolling == true ? 128 : 0);
+        return ((ulong)activity << 56) | NativeVideo.LanTakeSourceCounts(encoder);
     }
 
     private VideoFrame? RetryOtherCapture(string reason)
