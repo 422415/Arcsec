@@ -4,7 +4,16 @@ Share one monitor from an attended Wayland session or view an H.264 stream on a 
 
 ## Run a session
 
-Use the graphical user's terminal on a trusted LAN. The host needs an approved inbound TCP path on port 49321 from the viewer. No service or firewall change is made.
+Open `./Arcsec.Linux` from the extracted folder in your Wayland session. Use a trusted local network. The host needs an approved inbound TCP path on port 49321 from the viewer. Arcsec leaves services and firewall rules unchanged.
+
+1. Check the address under **This PC**. Use **Settings → Local network** to refresh or select another address. Enable **Use software video** if your driver lacks VA-API support. Arcsec saves the video choice for future desktop sessions.
+2. On the host choose **Share this PC**, enter the viewer’s local IP address and select **Create invitation**. Send the host address and copied code privately. The code expires in two minutes.
+3. On the viewer choose **Connect** and enter the host address and code. On a Windows viewer, open **Use an invitation code** and choose **Join once**.
+4. Check the viewer address on the host. Click **Choose screen** and select a monitor in the desktop picker within 30 seconds. Use **Stop** to cancel or end a session.
+
+## Terminal commands
+
+You can also use the graphical user’s terminal. The commands use hardware video unless you pass `--software`.
 
 1. In the extracted directory, run `./Arcsec.Linux host HOST_PRIVATE_IP VIEWER_PRIVATE_IP --software`. For example, `./Arcsec.Linux host 192.168.1.20 192.168.1.35 --software` listens on .20 and accepts the specified viewer on .35. Share the short-lived invitation privately.
 2. In Arcsec on the Windows viewer, use **Connect** with the host address and invitation. The viewer must be able to decode H.264.
@@ -13,13 +22,13 @@ Use the graphical user's terminal on a trusted LAN. The host needs an approved i
 
 ## View from Linux
 
-On the host, create a one-time invitation for the viewer's address. With a Windows host select a **GPU H.264** profile. JPEG fallback and HEVC are unavailable on this viewer. The Linux host uses H.264 automatically.
+On the host, create a one-time invitation for the viewer's address. On Windows, select **Standard video** in **Settings → Windows video**, then open **Invite on local network** in **Share this PC**. JPEG fallback and HEVC are unavailable on this viewer. The Linux host uses H.264 automatically.
 
 Run `./Arcsec.Linux view HOST_PRIVATE_IP --software`. Paste the invitation at the prompt. Leave the terminal open and press Ctrl+C there to disconnect. The viewer passes complete pictures to the decoder in order. A one-frame queue after decoding discards late presentations. See [GStreamer appsrc](https://gstreamer.freedesktop.org/documentation/app/appsrc.html) and [waylandsink](https://gstreamer.freedesktop.org/documentation/waylandsink/index.html).
 
 ## Requirements
 
-The x64 preview includes the .NET runtime. Use a recent glibc Linux distribution with a working Wayland [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html), PipeWire, [libportal](https://libportal.org/method.Portal.create_screencast_session.html), GLib and GStreamer. These system components and codecs are not bundled.
+The x64 preview includes the .NET runtime. The desktop interface requires GTK 4 and its standard SVG loader. The terminal commands work without the GTK interface. Use a recent glibc Linux distribution with a working Wayland [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html), PipeWire, [libportal](https://libportal.org/method.Portal.create_screencast_session.html), GLib and GStreamer. These system components and codecs are not bundled.
 
 Check the local GStreamer plugins with `gst-inspect-1.0` for each name. Both roles use `queue` and `h264parse`. The host needs `pipewiresrc` with the `keepalive-time` property, `identity` and `appsink`. The viewer needs `appsrc` and `waylandsink`.
 

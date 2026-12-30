@@ -22,6 +22,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
     private final Button stats,keys,logs;
     private final LinearLayout shortcuts;
     private final RemoteKeyboard keyboard;
+    private final boolean autoKeyboard,zoomTyping;
     private final DesktopGesture touch;
     private int secondPointer;
     private float lastTapU=-1,lastTapV;
@@ -62,8 +63,10 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         }
     };
 
-    DesktopView(Context context,String host,LanSession session,Runnable copyLogs,Runnable leave,Runnable lost){
+    DesktopView(Context context,String host,LanSession session,android.content.SharedPreferences options,Runnable copyLogs,Runnable leave,Runnable lost){
         super(context);
+        autoKeyboard=options.getBoolean("keyboard",true);
+        zoomTyping=options.getBoolean("zoom",true);
         this.lost=lost;
         this.session=session;
         input=new RemoteControls(session);
@@ -200,7 +203,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         if(!visiblePoint(x,y)){
             x=desktop.u;y=desktop.v;
         }
-        typing.u=x;typing.v=y;typing.zoom=Math.max(2,desktop.zoom);
+        typing.u=x;typing.v=y;typing.zoom=zoomTyping?Math.max(2,desktop.zoom):desktop.zoom;
         keyboard.open(permission);
         session.followCaret=true;
         setControls(false);
@@ -395,6 +398,7 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
         updatePermission();
         if(grant==0 || grant!=permission)return;
         lastTapU=px;lastTapV=py;
+        if(!autoKeyboard){input.click(grant,px,py,false,null);return;}
         KeyboardTap tap=new KeyboardTap(grant,px,py);
         keyboardTap=tap;
         input.click(grant,px,py,false,()->tap.sentAt=System.nanoTime());

@@ -20,6 +20,30 @@ internal sealed class PairedDevices
     public static readonly PairedDevices Viewer = new("paired-viewer.txt");
     private static readonly string AccessFile = Path.Combine(Root, "paired-access.txt");
     private static readonly string AndroidFile = Path.Combine(Root, "android-quality.txt");
+    private static readonly string DesktopFile = Path.Combine(Root, "desktop-settings.txt");
+
+    public sealed record DesktopSettings(VideoProfile? Profile, bool Automatic, bool Direct, bool LowLatency,
+        bool LocalCursor, bool MinimizeToTray);
+
+    public static DesktopSettings ReadDesktopSettings()
+    {
+        var lines = File.Exists(DesktopFile) ? File.ReadAllLines(DesktopFile) : [];
+        return new(VideoProfile.Choices.FirstOrDefault(p => p.Name == lines.FirstOrDefault()),
+            !lines.Contains("fixed"), !lines.Contains("bitmap"), lines.Contains("low-latency"),
+            lines.Contains("local-cursor"), !lines.Contains("taskbar"));
+    }
+
+    public static void SaveDesktopSettings(DesktopSettings settings)
+    {
+        Directory.CreateDirectory(Root);
+        List<string> lines = [settings.Profile?.Name ?? "recommended"];
+        if (!settings.Automatic) lines.Add("fixed");
+        if (!settings.Direct) lines.Add("bitmap");
+        if (settings.LowLatency) lines.Add("low-latency");
+        if (settings.LocalCursor) lines.Add("local-cursor");
+        if (!settings.MinimizeToTray) lines.Add("taskbar");
+        File.WriteAllLines(DesktopFile, lines);
+    }
 
     public static (VideoProfile? Profile, bool Automatic) ReadAndroidQuality()
     {

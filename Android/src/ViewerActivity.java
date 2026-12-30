@@ -15,6 +15,7 @@ import android.net.LinkProperties;
 import android.net.Network;
 import android.os.*;
 import android.text.InputType;
+import android.text.InputFilter;
 import android.view.*;
 import android.view.inputmethod.EditorInfo;
 import android.widget.*;
@@ -36,7 +37,7 @@ public final class ViewerActivity extends Activity {
     // Keep the most recent session, including the reason for an automatic retry.
     private static Diagnostics latest;
     private static String beforeRetry="";
-    private boolean active;
+    private boolean active,inSettings;
     private String message;
     private final Handler handler=new Handler(Looper.getMainLooper());
 
@@ -52,7 +53,7 @@ public final class ViewerActivity extends Activity {
     }
     @Override protected void onStart(){
         super.onStart();active=true;
-        if(current==null)home();
+        if(current==null && !inSettings)home();
     }
     @Override protected void onStop(){
         active=false;stopDiscovery();
@@ -63,6 +64,7 @@ public final class ViewerActivity extends Activity {
     private void back(){
         if(current!=null && current.desktop!=null && current.desktop.dismissKeyboard())return;
         if(current!=null)end(current,"Disconnected.");
+        else if(inSettings)home();
         else finish();
     }
 
@@ -82,7 +84,7 @@ public final class ViewerActivity extends Activity {
     }
 
     private Display.Mode highRefreshMode(){
-        Display screen=getDisplay();
+        Display screen=getWindow().getDecorView().getDisplay();
         if(screen==null)return null;
         Display.Mode active=screen.getMode();
         for(Display.Mode mode:screen.getSupportedModes()){
@@ -137,6 +139,7 @@ public final class ViewerActivity extends Activity {
         body.addView(header,fill());
     }
     private void home(){
+        inSettings=false;
         stopDiscovery();
         LinearLayout body=screen();brand(body);
         if(message!=null){
@@ -147,6 +150,17 @@ public final class ViewerActivity extends Activity {
         }
         saved=style.column();body.addView(saved,fill());
         savedRows();
+        style.space(body,14);
+        LinearLayout quality=style.row();
+        quality.setBackground(style.ripple(0,12));
+        quality.setMinimumHeight(style.dp(48));
+        quality.addView(style.label("Stream quality",15,DIM,false),flex());
+        quality.addView(style.label(qualitySummary(),15,TEAL,true));
+        style.space(quality,6);
+        ImageView arrow=new ImageView(this);arrow.setImageResource(R.drawable.chevron);
+        quality.addView(arrow,style.dp(18),style.dp(18));
+        quality.setOnClickListener(v->settings());
+        body.addView(quality,fill());
         style.space(body,24);
         LinearLayout row=style.row();
         row.addView(style.label("Nearby PCs",19,INK,true),flex());
@@ -160,39 +174,120 @@ public final class ViewerActivity extends Activity {
         style.space(body,12);body.addView(local,fill());
         discover();
     }
-    private void settings(){
-        LinearLayout body=style.column();
-        int p=style.dp(22);body.setPadding(p,p/2,p,0);
-        body.addView(style.label("Access",14,TEAL,true));
-        option(body,"control","Use touch, keyboard and mouse when allowed by the PC",true);
-        option(body,"screenshots","Allow screenshots and screen recording while viewing",false);
-        style.space(body,16);
-        body.addView(style.label("Display",14,TEAL,true));
-        if(highRefreshMode()!=null)option(body,"highRate","Prefer 120 Hz display",true);
-        option(body,"hevc","Prefer HEVC (required above 1080p)",true);
-        style.space(body,16);
-        style.divider(body);
-        style.space(body,14);
-        if(latest!=null){
-            body.addView(style.button("Copy last session logs",false,this::copyLogs),fill());
-            style.space(body,12);
-        }
-        body.addView(style.label("Arcsec "+version(),13,DIM,false));
-        ScrollView scroll=new ScrollView(this);scroll.addView(body);
-        new AlertDialog.Builder(this).setTitle("Viewer settings").setView(scroll).setPositiveButton("Done",null).show();
+    private String qualitySummary(){
+        int height=options.getInt("resolution",0),fps=options.getInt("fps",0);
+        String size=height==2160?"4K":height+"p";
+        if(height==0 && fps==0)return "PC default";
+        if(height==0)return fps+" fps";
+        return fps==0?size:size+" · "+fps+" fps";
     }
-    private void option(LinearLayout body,String key,String text,boolean defaultValue){
+    private LinearLayout group(LinearLayout body,String heading){
+        style.space(body,22);
+        TextView title=style.label(heading,15,TEAL,true);
+        title.setAccessibilityHeading(true);
+        body.addView(title);
+        style.space(body,8);
+        LinearLayout card=style.card();
+        card.setPadding(style.dp(16),style.dp(3),style.dp(16),style.dp(3));
+        body.addView(card,fill());
+        return card;
+    }
+    private void settings(){
+        stopDiscovery();
+        inSettings=true;
+        LinearLayout body=screen(),header=style.row();
+        ImageButton back=style.iconButton(R.drawable.back,"Back to PCs",this::home);
+        header.addView(back,style.dp(48),style.dp(48));style.space(header,14);
+        header.addView(style.label("Settings",24,INK,true),flex());
+        body.addView(header,fill());
+        LinearLayout video=group(body,"Stream quality");
+        choice(video,"resolution","Resolution",new int[]{0,720,1080,1440,2160},
+                new String[]{"PC default","720p","1080p","1440p","4K (2160p)"});
+        style.divider(video);
+        choice(video,"fps","Frame rate",new int[]{0,30,60,120},
+                new String[]{"PC default","30 fps","60 fps","120 fps"});
+        style.space(body,8);
+        body.addView(style.label("Applies on your next connection to Windows 0.71 or later. Your PC, phone and network can limit quality.",13,DIM,false),fill());
+        LinearLayout display=group(body,"Display");
+        if(highRefreshMode()!=null){
+            option(display,"highRate","Prefer 120 Hz","Request a higher refresh rate on this screen.",true);
+            style.divider(display);
+        }
+        option(display,"hevc","Prefer HEVC","Required for resolutions above 1080p.",true);
+        LinearLayout input=group(body,"Controls");
+        Switch control=option(input,"control","Remote control","Use touch, keyboard and mouse when the PC allows it.",true);
+        style.divider(input);
+        Switch keyboard=option(input,"keyboard","Automatic keyboard","Open and close the keyboard when you tap in and out of text fields.",true);
+        style.divider(input);
+        Switch zoom=option(input,"zoom","Zoom while typing","Magnify the area around the text cursor.",true);
+        bind(control,"control",keyboard,zoom);
+        LinearLayout connection=group(body,"Internet");
+        Switch direct=option(connection,"direct","Direct video","Try an encrypted connection before using the relay.",true);
+        style.divider(connection);
+        Switch repair=option(connection,"repair","Recover lost packets","Use extra data to reduce interruptions.",true);
+        bind(direct,"direct",repair);
+        LinearLayout privacy=group(body,"Privacy");
+        option(privacy,"screenshots","Allow screenshots","Also allow screen recording while viewing a PC.",false);
+        style.space(body,22);
+        if(latest!=null){
+            body.addView(style.button("Copy connection details",false,this::copyLogs),fill());
+            style.space(body,14);
+        }
+        body.addView(style.label("Arcsec for Android  ·  "+version(),13,DIM,false));
+    }
+    private void choice(LinearLayout group,String key,String name,int[] values,String[] names){
+        LinearLayout row=style.row();
+        row.setBackground(style.ripple(0,10));
+        row.setMinimumHeight(style.dp(58));
+        row.addView(style.label(name,16,INK,true),flex());
+        TextView value=style.label("",15,DIM,false);
+        int stored=options.getInt(key,0);
+        for(int i=0;i<values.length;i++)if(values[i]==stored)value.setText(names[i]);
+        row.addView(value);style.space(row,6);
+        ImageView arrow=new ImageView(this);arrow.setImageResource(R.drawable.chevron);
+        row.addView(arrow,style.dp(18),style.dp(18));
+        row.setOnClickListener(v->new AlertDialog.Builder(this).setTitle(name)
+            .setSingleChoiceItems(names,Arrays.asList(names).indexOf(value.getText().toString()),(dialog,i)->{
+                options.edit().putInt(key,values[i]).apply();
+                value.setText(names[i]);
+                dialog.dismiss();
+            }).setNegativeButton("Cancel",null).show());
+        group.addView(row,fill());
+    }
+    private Switch option(LinearLayout body,String key,String text,String help,boolean defaultValue){
+        LinearLayout row=style.row(),labels=style.column();
+        row.setBackground(style.ripple(0,10));
+        row.setPadding(0,style.dp(13),0,style.dp(13));
+        labels.addView(style.label(text,16,INK,true));style.space(labels,3);
+        labels.addView(style.label(help,13,DIM,false));
+        row.addView(labels,flex());style.space(row,12);
         Switch box=new Switch(this);
-        box.setText(text);box.setTextColor(INK);box.setTextSize(15);box.setMinHeight(style.dp(52));
-        box.setSwitchPadding(style.dp(16));
+        box.setMinimumHeight(style.dp(48));
+        box.setContentDescription(text);
         box.setChecked(options.getBoolean(key,defaultValue));
         box.setOnCheckedChangeListener((v,value)->options.edit().putBoolean(key,value).apply());
-        body.addView(box,fill());
+        row.setOnClickListener(v->box.toggle());
+        row.addView(box);
+        body.addView(row,fill());
+        return box;
+    }
+    private void bind(Switch parent,String key,Switch... children){
+        setEnabled(parent.isChecked(),children);
+        parent.setOnCheckedChangeListener((button,on)->{
+            options.edit().putBoolean(key,on).apply();
+            setEnabled(on,children);
+        });
+    }
+    private void setEnabled(boolean on,Switch[] children){
+        for(Switch child:children){
+            View row=(View)child.getParent();
+            child.setEnabled(on);row.setEnabled(on);row.setAlpha(on?1:.48f);
+        }
     }
     private LinearLayout connectionChoices(Runnable close){
         LinearLayout panel=style.card();
         panel.setPadding(style.dp(16),style.dp(4),style.dp(16),style.dp(4));
-        style.action(panel,R.drawable.globe,"Add PC over Internet","Save a PC with its add code",
+        style.action(panel,R.drawable.globe,"Add PC over Internet","Save a PC using its add code",
                 ()->{close.run();internet("Add PC",null,true);});
         style.divider(panel);
         style.action(panel,R.drawable.invitation,"Internet invitation","View once with a private invitation",
@@ -222,7 +317,7 @@ public final class ViewerActivity extends Activity {
         heading.addView(style.label("Saved PCs",21,INK,true),flex());
         heading.addView(style.button("+ Add PC",false,this::addPc));
         saved.addView(heading,fill());
-        for(Map.Entry<String,?> entry:devices.entrySet()){
+        for(Map.Entry<String,?> entry:new TreeMap<>(devices).entrySet()){
             String ip=entry.getKey(),name=entry.getValue().toString().split("\n",2)[0];
             addComputer(saved,name,ip,true);
         }
@@ -239,7 +334,7 @@ public final class ViewerActivity extends Activity {
         row.addView(labels,flex());
         card.addView(row,fill());
         if(trusted){
-            ImageButton more=style.iconButton(R.drawable.more,"Manage "+name,()->forget(name,ip));
+            ImageButton more=style.iconButton(R.drawable.more,"Manage "+name,()->manage(name,ip));
             more.setBackground(style.ripple(0,24));
             row.addView(more,style.dp(48),style.dp(48));
             style.space(card,14);
@@ -282,23 +377,11 @@ public final class ViewerActivity extends Activity {
         }
         form.addView(endpoint,fill());
         style.space(form,16);
-        form.addView(style.label("Relays can see addresses and traffic volume. Direct video is on by default and shares addresses with the PC and Cloudflare STUN.",13,DIM,false));
+        boolean direct=options.getBoolean("direct",true);
+        form.addView(style.label("Stream quality  ·  "+qualitySummary(),14,TEAL,true));
         style.space(form,10);
-        LinearLayout advanced=style.column();
-        advanced.setVisibility(View.GONE);
-        Button toggle=style.button("Connection options",false,()->advanced.setVisibility(
-                advanced.getVisibility()==View.GONE?View.VISIBLE:View.GONE));
-        form.addView(toggle,fill());
-        form.addView(advanced,fill());
-        CheckBox feedback=new CheckBox(this);
-        feedback.setText("Try direct encrypted video");
-        feedback.setChecked(true);
-        advanced.addView(feedback,fill());
-        CheckBox fec=new CheckBox(this);
-        fec.setText("Recover lost video packets (uses extra data)");
-        fec.setChecked(true);
-        feedback.setOnCheckedChangeListener((button,checked)->fec.setEnabled(checked));
-        advanced.addView(fec,fill());
+        form.addView(style.label("Relays can see addresses and traffic volume. "+(direct?
+                "Direct video shares addresses with the PC and Cloudflare STUN.":"Direct video is off."),13,DIM,false));
         ScrollView scroll=new ScrollView(this);
         scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(adding?"Add PC over Internet":invited?"Internet invitation":name).setView(scroll)
@@ -327,13 +410,33 @@ public final class ViewerActivity extends Activity {
                 }
                 dialog.dismiss();
                 stopDiscovery();
-                current.session.tryDirectVideo=feedback.isChecked();
-                current.session.requestFec=fec.isChecked();
+                current.session.tryDirectVideo=direct;
+                current.session.requestFec=options.getBoolean("repair",true);
                 current.begin();
             }catch(IOException e){endpoint.setError(e.getMessage());}
         });
     }
 
+    private void manage(String name,String ip){
+        new AlertDialog.Builder(this).setTitle(name)
+            .setItems(new String[]{"Rename on this phone","Forget PC"},(dialog,index)->{
+                if(index==1){forget(name,ip);return;}
+                EditText field=new EditText(this);
+                field.setSingleLine();field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(48)});
+                field.setText(name);field.selectAll();
+                int p=style.dp(22);
+                LinearLayout box=style.column();box.setPadding(p,p/2,p,0);box.addView(field,fill());
+                AlertDialog rename=new AlertDialog.Builder(this).setTitle("Rename PC").setView(box)
+                        .setPositiveButton("Save",null).setNegativeButton("Cancel",null).show();
+                rename.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                    String label=field.getText().toString().replace('\n',' ').replace('\r',' ').trim();
+                    if(label.isEmpty()){field.setError("Enter a PC name");return;}
+                    String pin=hosts.getString(ip,"").split("\n",2)[1];
+                    hosts.edit().putString(ip,label+"\n"+pin).apply();
+                    rename.dismiss();savedRows();
+                });
+            }).setNegativeButton("Cancel",null).show();
+    }
     private void forget(String name,String ip){
         new AlertDialog.Builder(this).setTitle("Forget "+name+"?")
             .setMessage("This phone will forget the PC’s certificate. To pair again, forget this viewer on the PC too.")
@@ -461,6 +564,8 @@ public final class ViewerActivity extends Activity {
             if(!retry)beforeRetry="";
             latest=session.log;
             session.preferHevc=ViewerActivity.this.options.getBoolean("hevc",true);
+            session.targetHeight=ViewerActivity.this.options.getInt("resolution",0);
+            session.targetFps=ViewerActivity.this.options.getInt("fps",0);
             session.enableControl=ViewerActivity.this.options.getBoolean("control",true);
             session.log.event(relay!=null?(invitation!=null?"Internet · one-time invitation":"Internet · saved PC"):
                     invitation!=null?"One-time invitation":pin==null?"Nearby pairing":"Saved connection");
@@ -513,7 +618,7 @@ public final class ViewerActivity extends Activity {
                     if(pin!=null && (relay!=null || session.internetCode!=null))
                         ViewerActivity.this.options.edit().putString(routeKey(host.getHostAddress()),relay!=null?relay:session.internetCode).apply();
                     immersive(true);
-                    desktop=new DesktopView(ViewerActivity.this,name,session,ViewerActivity.this::copyLogs,()->end(this,"Disconnected."),
+                    desktop=new DesktopView(ViewerActivity.this,name,session,ViewerActivity.this.options,ViewerActivity.this::copyLogs,()->end(this,"Disconnected."),
                             ()->end(this,"Display closed. Reconnect to resume."));
                     setContentView(desktop);
                     view.complete(desktop);

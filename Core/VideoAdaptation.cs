@@ -433,8 +433,8 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
         }
         // A viewer may send its receipt only after decode. A high round trip
         // alone is not evidence that the sender cannot sustain the cadence.
-        if (write >= period || delivery.PendingFrames >= 9) blocked++;
-        if (write >= period * 0.55 || delivery.PendingFrames >= 7 || receipt >= Math.Max(65, period * 2.6))
+        if (delivery.WaitedForRoom || write >= period || delivery.PendingFrames >= 9) blocked++;
+        if (delivery.WaitedForRoom || write >= period * 0.55 || delivery.PendingFrames >= 7 || receipt >= Math.Max(65, period * 2.6))
             congested++;
         else if (write < period * 0.20 && (delivery.PendingFrames is null or <= 4)
             && receipt < Math.Max(40, period * 1.8))

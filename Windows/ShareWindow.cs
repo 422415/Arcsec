@@ -13,15 +13,13 @@ internal sealed partial class ShareWindow : Form
     private readonly PageTabs tabs = new() { Dock = DockStyle.Fill, Margin = Padding.Empty };
     private readonly ComboBox video = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ComboBox androidVideo = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly CheckBox androidAuto = new() { Text = "Adjust Android quality automatically", AutoSize = true, Checked = true };
+    private readonly CheckBox androidAuto = new() { Text = "Adjust Android quality to the connection", AutoSize = true, Checked = true };
     private readonly ComboBox captureDisplay = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private bool matchDisplay = File.Exists(Path.Combine(AppContext.BaseDirectory, "ArcsecGpu.dll")) &&
-        File.Exists(Path.Combine(AppContext.BaseDirectory, "aji-video", "aji_live_video.dll"));
     private sealed record MonitorChoice(string Name, string Label, Size Size)
     {
         public override string ToString() => Label;
     }
-    private readonly CheckBox autoVideo = new() { Text = "Adjust Windows quality automatically", AutoSize = true, Checked = true };
+    private readonly CheckBox autoVideo = new() { Text = "Adjust quality to the connection", AutoSize = true, Checked = true };
     private readonly CheckBox keepDisplayAwake = new() { Text = "Keep the shared display awake", AutoSize = true };
     private SharedDisplayPower? displayPower;
     private readonly ComboBox adapter = new() { DropDownStyle = ComboBoxStyle.DropDownList };
@@ -36,7 +34,7 @@ internal sealed partial class ShareWindow : Form
     private readonly Button stopAndForget = TextButton("Stop and forget viewer");
     private readonly Button allow = ButtonOf("Allow viewing", primary: true);
     private readonly Button decline = ButtonOf("Decline");
-    private readonly Button copy = ButtonOf("Copy pairing code");
+    private readonly Button copy = ButtonOf("Copy invitation code");
     private readonly Button connect = ButtonOf("Join once", primary: true);
     private readonly Button disconnect = ButtonOf("Disconnect");
     private readonly VideoDevice viewerDevice = new();
@@ -65,6 +63,7 @@ internal sealed partial class ShareWindow : Form
     private readonly CheckBox directVideo = new() { Text = "Display video directly on the GPU", AutoSize = true, Checked = true };
     private readonly CheckBox lowLatencyPreview = new() { Text = "Reduce display latency", AutoSize = true };
     private readonly CheckBox instantCursor = new() { Text = "Show the local cursor immediately", AutoSize = true };
+    private readonly CheckBox minimizeToTray = new() { Text = "Minimize to the notification area", AutoSize = true, Checked = true };
     private readonly Button fullView = ButtonOf("Full screen   F11");
     private readonly Label viewerVideoStatus = LabelOf(string.Empty, Muted);
     private readonly Label controlStatus = LabelOf(string.Empty, Muted);
@@ -95,16 +94,6 @@ internal sealed partial class ShareWindow : Form
     public ShareWindow()
     {
         Text = ApplicationTitle;
-        video.Items.AddRange(VideoProfile.Choices.Cast<object>().ToArray());
-        video.SelectedIndex = 1;
-        video.SelectionChangeCommitted += (_, _) => matchDisplay = false;
-        androidVideo.Items.Add("Same as Windows");
-        androidVideo.Items.AddRange(VideoProfile.AndroidChoices.Cast<object>().ToArray());
-        androidVideo.SelectedIndex = 0;
-        androidAuto.Visible = false;
-        androidVideo.SelectedIndexChanged += (_, _) => androidAuto.Visible = androidVideo.SelectedIndex > 0;
-        androidVideo.SelectionChangeCommitted += (_, _) => SaveAndroidQuality();
-        androidAuto.Click += (_, _) => SaveAndroidQuality();
         RefreshCaptureDisplays();
         captureDisplay.DropDown += (_, _) => RefreshCaptureDisplays();
         captureDisplay.SelectionChangeCommitted += (_, _) => RefreshWakeChoice();
@@ -124,6 +113,7 @@ internal sealed partial class ShareWindow : Form
                 restoreState = WindowState;
                 return;
             }
+            if (!minimizeToTray.Checked) return;
             tray.Visible = true;
             Hide();
         };
@@ -137,9 +127,7 @@ internal sealed partial class ShareWindow : Form
                 var access = PairedDevices.ReadAccess();
                 autoAccess.Checked = access.View;
                 autoControl.Checked = access.Control;
-                var phone = PairedDevices.ReadAndroidQuality();
-                androidVideo.SelectedItem = (object?)phone.Profile ?? androidVideo.Items[0];
-                androidAuto.Checked = phone.Automatic;
+                LoadPreferences();
             }
             catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
             {
@@ -279,15 +267,6 @@ internal sealed partial class ShareWindow : Form
         tray.Visible = false;
     }
 
-    private void SaveAndroidQuality()
-    {
-        try { PairedDevices.SaveAndroidQuality(androidVideo.SelectedItem as VideoProfile, androidAuto.Checked); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            hostStatus.Text = $"Could not save Android quality. {e.Message}";
-        }
-    }
-
     private void SaveAccess()
     {
         if (loadingAccess) return;
@@ -352,8 +331,7 @@ internal sealed partial class ShareWindow : Form
 
     private void RefreshWakeChoice()
     {
-        if (matchDisplay && captureDisplay.SelectedItem is MonitorChoice screen)
-            video.SelectedItem = VideoProfile.Desktop(screen.Size.Width, screen.Size.Height);
+        if (mode.SelectedItem is StreamMode.Recommended) SelectTargets();
         var target = captureDisplay.SelectedItem is MonitorChoice choice ? SharedDisplayPower.EligibleTarget(choice.Name) : null;
         if (!Equals(keepDisplayAwake.Tag, target)) keepDisplayAwake.Checked = false;
         keepDisplayAwake.Tag = target;
@@ -383,7 +361,7 @@ internal sealed partial class ShareWindow : Form
         var network = nearby ? LanInterface.Available().FirstOrDefault(n => n.Address.Equals(local)) : null;
         if (nearby && network is null)
         {
-            hostStatus.Text = "Your network changed. Refresh the address in settings and try again.";
+            hostStatus.Text = "Your network changed. Refresh addresses in Settings under General.";
             return;
         }
         IPAddress? remote;
@@ -613,7 +591,7 @@ internal sealed partial class ShareWindow : Form
             if (!closing && !token.IsCancellationRequested && ReferenceEquals(operation, activity) && controlPanel.Visible)
                 deliveryStatus.Text = message;
         });
-        var phone = androidVideo.SelectedItem as VideoProfile;
+        var phone = AndroidProfile;
         bool phoneAdaptive = phone is null ? adaptive : androidAuto.Checked;
         await Task.Run(async () =>
         {
@@ -646,8 +624,9 @@ internal sealed partial class ShareWindow : Form
                 confirmUnchanged: capture.ConfirmUnchanged, stillText: capture.StillText, internet: internet,
                 requestKeyFrame: capture.RequestKeyFrame, stageLatest: internet ? capture.StageLatest : null,
                 readCaret: input.ReadCaret, acceptedClient: accepted, internetTicket: internetTicket,
-                setAndroidVideo: (height60, height120) =>
-                    capture.SetAndroidVideo((phone ?? profile).ForAndroid(height60, height120), phoneAdaptive));
+                setAndroidVideo: (height60, height120, targetHeight, targetFps) =>
+                    capture.SetAndroidVideo((phone ?? profile).ForAndroid(height60, height120,
+                        targetHeight, targetFps, limitToProfile: phone is not null), phoneAdaptive));
         });
     }
 
@@ -1037,12 +1016,11 @@ internal sealed partial class ShareWindow : Form
         copyInternet.Text = "Copy Internet setup code";
         internetCode = null;
         hostCompare.Visible = nearbyWait.Visible = false;
-        shareNav.Enabled = connectNav.Enabled = !busy;
+        shareNav.Enabled = connectNav.Enabled = settingsNav.Enabled = !busy;
         autoAccess.Visible = autoControl.Visible = false;
         virtualScreen.Checked = virtualScreen.Visible = false;
         invitationPanel.Visible = viewingApproval.Visible = controlPanel.Visible = false;
-        androidVideo.Enabled = androidAuto.Enabled = !busy;
-        create.Enabled = adapter.Enabled = viewerIp.Enabled = captureDisplay.Enabled = video.Enabled = autoVideo.Enabled = keepDisplayAwake.Enabled = !busy;
+        create.Enabled = viewerIp.Enabled = captureDisplay.Enabled = keepDisplayAwake.Enabled = !busy;
         stop.Enabled = busy;
         allow.Enabled = decline.Enabled = copy.Enabled = allowControl.Enabled = revokeControl.Enabled = false;
         revokeControl.Visible = false;
@@ -1167,7 +1145,7 @@ internal sealed partial class ShareWindow : Form
 
     private void UpdateDefaultAction()
     {
-        AcceptButton = operation is not null ? null : tabs.SelectedIndex == 0
+        AcceptButton = operation is not null || tabs.SelectedIndex == 2 ? null : tabs.SelectedIndex == 0
             ? hostManual.Visible ? create : hasViewer ? waitForViewer : startNearby
             : viewerManual.Visible ? connect : hasHost ? connectPaired : joinNearby;
     }
