@@ -171,6 +171,19 @@ public final class RelayRepairTest {
     }
 
     private static void relayFirst() throws Exception {
+        try(var local=new LanSession()){
+            var controls=new ByteArrayOutputStream();
+            set(local,"out",controls);
+            local.height60=1080;
+            local.requestVideo(false);
+            if(controls.toByteArray()[8]!=42)throw new AssertionError("PC defaults must keep the original negotiation");
+            controls.reset();
+            local.targetHeight=720;
+            local.requestVideo(false);
+            var sent=ByteBuffer.wrap(controls.toByteArray());
+            if(sent.get(8)!=43 || sent.getInt(9)!=(720<<16) || sent.get(21)!=42)
+                throw new AssertionError("Missing local resolution request before decoder limits");
+        }
         try(var session=new LanSession()){
             session.tryDirectVideo=session.preferHevc=true;
             var controls=new ByteArrayOutputStream();
@@ -182,6 +195,8 @@ public final class RelayRepairTest {
             set(session,"gathering",java.util.concurrent.CompletableFuture.completedFuture(null));
             session.height60=2160;
             session.height120=1440;
+            session.targetHeight=1440;
+            session.targetFps=120;
             session.requestVideo(true);
             byte[] sent=controls.toByteArray();
             int codec=8;
@@ -189,6 +204,8 @@ public final class RelayRepairTest {
             if(codec>=sent.length || codec<13 || sent[codec-13]!=42 ||
                     ByteBuffer.wrap(sent).getInt(codec-12)!=((2160<<16)|1440))
                 throw new AssertionError("Missing Android video limits before HEVC selection");
+            if(codec<26 || sent[codec-26]!=43 || ByteBuffer.wrap(sent).getInt(codec-25)!=((1440<<16)|120))
+                throw new AssertionError("Missing Internet quality request before decoder limits");
             if(sent[sent.length-13+8]!=33)throw new AssertionError("Delayed UDP retry until first picture");
             byte[] record=ByteBuffer.allocate(41).putInt(0x17000001).putLong(0)
                 .put(20,(byte)(128+30)).put(40,(byte)1).array();

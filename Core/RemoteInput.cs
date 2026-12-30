@@ -12,7 +12,7 @@ public enum InputKind : byte
     DisplayedFrame, LocalCursor, RequestStillText, AcceptLargeHevc444, AcceptMixedText, AcceptLargeMixedText,
     AcceptScroll, RequestFrameTiming, AcceptHevc420, ResumeRelay, AcceptXor12, ResumeUdp, VideoArrived,
     RetryCandidate1, RetryCandidate2, RetryCandidate3, RelayRepair, AcceptRelayWindow, RelayCache, AcceptRelayRefresh,
-    AcceptPathTiming, AcceptDeliveryTiming, AcceptWaitReason, TrackCaret, AndroidVideo
+    AcceptPathTiming, AcceptDeliveryTiming, AcceptWaitReason, TrackCaret, AndroidVideo, AndroidTarget
 }
 
 public readonly record struct RemoteInput(InputKind Kind, ushort A = 0, ushort B = 0)
@@ -40,6 +40,7 @@ public readonly record struct RemoteInput(InputKind Kind, ushort A = 0, ushort B
         InputKind.LocalCursor or InputKind.TrackCaret => A <= 1 && B == 0,
         // Maximum landscape height at 60 and 120 fps respectively.
         InputKind.AndroidVideo => A is 1080 or 1440 or 2160 && B is 0 or 720 or 1080 or 1440 or 2160 && B <= A,
+        InputKind.AndroidTarget => A is 0 or 720 or 1080 or 1440 or 2160 && B is 0 or 30 or 60 or 120 && (A != 0 || B != 0),
         InputKind.RetryCandidate1 or InputKind.RetryCandidate2 or InputKind.RetryCandidate3 or InputKind.RelayRepair => true,
         InputKind.RelayCache => ReceivedFrameCount < (1u << DirectVideo.Window) && (ReceivedFrameCount & 1) == 0,
         _ => false
@@ -232,11 +233,19 @@ public sealed record VideoProfile(string Name, int Width, int Height, int Frames
                  _ => VideoAdaptation.InitialBitrateMbps * 1_000_000 }
          }).ToArray();
 
-    public VideoProfile ForAndroid(int height60, int height120)
+    public VideoProfile ForAndroid(int height60, int height120, int targetHeight = 0, int targetFps = 0,
+        bool limitToProfile = false)
     {
         if (!UseGpu) return this;
-        int height = Math.Min(Height, height60);
-        int fps = height <= height120 ? FramesPerSecond : Math.Min(FramesPerSecond, StandardGpuFrameRate);
+        // A separate Android profile on the PC is a ceiling. Windows quality alone
+        // is only the default for a phone that leaves one or both choices unset.
+        int height = targetHeight == 0 ? Height : targetHeight;
+        int fps = targetFps == 0 ? FramesPerSecond : targetFps;
+        height = Math.Min(height, limitToProfile ? Math.Min(Height, height60) : height60);
+        if (limitToProfile) fps = Math.Min(fps, FramesPerSecond);
+        if (height > height120) fps = Math.Min(fps, StandardGpuFrameRate);
+        if (targetHeight != 0 || targetFps != 0)
+            return AndroidChoices.Single(p => p.Height == height && p.FramesPerSecond == fps);
         return this with { Width = height * 16 / 9, Height = height, FramesPerSecond = fps,
             Hevc444 = false, MixedText = false, Scroll = false, Bitrate = EncoderBitrate(false, fps) };
     }

@@ -94,7 +94,7 @@ public static class Session
         Action? allowLargeHevc444 = null, NearbyPairing? nearby = null, Action<bool>? setHevc420 = null,
         bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null,
         bool trialShortRefresh = false, Func<FramePointer?>? readCaret = null, TcpClient? acceptedClient = null, byte[]? internetTicket = null,
-        Action<int, int>? setAndroidVideo = null)
+        Action<int, int, int, int>? setAndroidVideo = null)
     {
         bool internetInvite = invitation is { IsInternet: true };
         if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
@@ -751,7 +751,7 @@ public static class Session
         public async ValueTask<bool> WaitForRoomAsync(SslStream tls, int fps, double targetMbps,
             Func<TimeSpan, CancellationToken, ValueTask>? waitForFrame, CancellationToken stop)
         {
-            if (!internet) return false;
+            if (!internet && !AndroidVideoRequested) return false;
             long probeStart = 0;
             uint? blockedAt = null;
             while (true)
@@ -763,7 +763,16 @@ public static class Session
                 Task? drain = null;
                 lock (sync)
                 {
-                    if (resumeAt != 0)
+                    if (!internet)
+                    {
+                        // A local TCP write can finish long before the phone decodes it.
+                        // Leave room for receipts every third picture, then wait before
+                        // capturing again. Never drop an encoded reference to catch up.
+                        if (Pending < (fps > 60 ? 8 : 6)) return false;
+                        room ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                        available = room.Task;
+                    }
+                    else if (resumeAt != 0)
                     {
                         if (copiesDone is null) return true;
                         drain = copiesDone.Task;
@@ -1116,6 +1125,7 @@ public static class Session
                 finally { RoomTime += Stopwatch.GetElapsedTime(waitingAt); }
             }
         }
+        public volatile bool AndroidVideoRequested;
         public volatile bool SparseVideoRequested;
         public volatile bool MixedTextRequested;
         public volatile bool LargeMixedTextRequested;
@@ -1539,12 +1549,13 @@ public static class Session
 
     private static async Task ReceiveInputAsync(SslStream tls, InputGrant? grant, Action? requestJpeg,
         Action<bool>? setHevc444, Action? allowLargeHevc444, VideoReceipts receipts, Action allowPointer, CancellationToken stop,
-        Action<bool>? setHevc420, Action<int, int>? setAndroidVideo)
+        Action<bool>? setHevc420, Action<int, int, int, int>? setAndroidVideo)
     {
         var packet = new byte[RemoteInput.WireSize];
         var meter = Stopwatch.StartNew();
         int count = 0;
         uint nextRelayCache = 0;
+        RemoteInput androidTarget = default;
         try
         {
             while (true)
@@ -1574,7 +1585,8 @@ public static class Session
                     or InputKind.ResumeUdp or InputKind.VideoArrived or InputKind.RelayRepair or InputKind.AcceptRelayWindow
                     or InputKind.AcceptRelayRefresh or InputKind.AcceptPathTiming or InputKind.AcceptDeliveryTiming or InputKind.AcceptWaitReason
                     or InputKind.RetryCandidate1 or InputKind.RetryCandidate2 or InputKind.RetryCandidate3
-                    or InputKind.DisplayedFrame or InputKind.LocalCursor or InputKind.TrackCaret or InputKind.AndroidVideo or InputKind.RequestStillText)
+                    or InputKind.DisplayedFrame or InputKind.LocalCursor or InputKind.TrackCaret or InputKind.AndroidVideo
+                    or InputKind.AndroidTarget or InputKind.RequestStillText)
                 {
                     if (permission == 0 && input.IsValid)
                     {
@@ -1614,9 +1626,13 @@ public static class Session
                             receipts.RequestUdp(input.ReceivedFrameCount);
                         else if (input.Kind == InputKind.VideoArrived)
                             receipts.Received(input.ReceivedFrameCount, direct: true);
+                        else if (input.Kind == InputKind.AndroidTarget)
+                            androidTarget = input;
                         else if (input.Kind == InputKind.AndroidVideo)
                         {
-                            setAndroidVideo?.Invoke(input.A, input.B);
+                            if (setAndroidVideo is null) continue;
+                            receipts.AndroidVideoRequested = true;
+                            setAndroidVideo(input.A, input.B, androidTarget.A, androidTarget.B);
                             setAndroidVideo = null;
                         }
                         else if (input.Kind is InputKind.AcceptHevc444 or InputKind.AcceptHevc420 or InputKind.RequestH264)
@@ -1700,7 +1716,7 @@ public static class Session
         await foreach (var item in input.WithCancellation(stop).ConfigureAwait(false))
         {
             if (!item.Event.IsValid || item.Event.Kind is InputKind.PointerOverlay or InputKind.AcceptHevc444 or InputKind.AcceptLargeHevc444
-                    or InputKind.AcceptMixedText or InputKind.AcceptLargeMixedText or InputKind.AcceptScroll or InputKind.AndroidVideo
+                    or InputKind.AcceptMixedText or InputKind.AcceptLargeMixedText or InputKind.AcceptScroll or InputKind.AndroidVideo or InputKind.AndroidTarget
                 || (item.Event.Kind is InputKind.RequestJpeg or InputKind.VideoReceived or InputKind.SparseVideo
                         or InputKind.RequestH264 or InputKind.DisplayedFrame or InputKind.LocalCursor or InputKind.RequestStillText
                     ? item.Permission != 0 : item.Permission == 0))

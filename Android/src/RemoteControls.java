@@ -107,19 +107,17 @@ final class RemoteControls {
         if(grant==0 || grant!=session.inputGrant())return;
         int current=generation;
         enqueue(()->{
+            int[] keys=new int[4];
             for(int i=0;i<chords.length;i++){
                 // Pace multi-character IME commits within the host's shared input/receipt budget.
                 if(i>0)Thread.sleep(42);
                 if(current!=generation || grant!=session.inputGrant())return;
-                int chord=chords[i];
-                if((chord&CTRL)!=0)session.control(grant,9,17,0);
-                if((chord&ALT)!=0)session.control(grant,9,18,0);
-                if((chord&SHIFT)!=0)session.control(grant,9,16,0);
-                session.control(grant,9,chord&255,0);
-                session.control(grant,10,chord&255,0);
-                if((chord&SHIFT)!=0)session.control(grant,10,16,0);
-                if((chord&ALT)!=0)session.control(grant,10,18,0);
-                if((chord&CTRL)!=0)session.control(grant,10,17,0);
+                int chord=chords[i],count=0;
+                if((chord&CTRL)!=0)keys[count++]=17;
+                if((chord&ALT)!=0)keys[count++]=18;
+                if((chord&SHIFT)!=0)keys[count++]=16;
+                keys[count++]=chord&255;
+                session.keyStroke(grant,keys,count);
             }
         });
     }

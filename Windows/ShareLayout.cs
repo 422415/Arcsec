@@ -12,8 +12,10 @@ internal sealed partial class ShareWindow
     private static readonly Color Mint = Color.FromArgb(102, 227, 205);
     private const int RailWidth = 207;
     private readonly TableLayoutPanel rail = Stack();
-    private readonly Button shareNav = new NavigationButton("Share this PC", false);
-    private readonly Button connectNav = new NavigationButton("Connect", true);
+    private enum Section { Share, Connect, Settings }
+    private readonly Button shareNav = new NavigationButton("Share this PC", Section.Share);
+    private readonly Button connectNav = new NavigationButton("Connect", Section.Connect);
+    private readonly Button settingsNav = new NavigationButton("Settings", Section.Settings);
     private readonly TableLayoutPanel hostManual = Stack();
     private readonly TableLayoutPanel viewerManual = Stack();
     private readonly TableLayoutPanel viewerWelcome = Stack();
@@ -52,7 +54,7 @@ internal sealed partial class ShareWindow
         var device = LabelOf("THIS PC", Mint);
         device.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
         adapter.SelectedIndexChanged += (_, _) => address.Text = adapter.SelectedItem?.ToString() ?? "No LAN address";
-        AddRows(rail, logo, shareNav, connectNav);
+        AddRows(rail, logo, shareNav, connectNav, settingsNav);
         rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         rail.RowCount++;
         var version = LabelOf("Arcsec " + Application.ProductVersion.Split('+')[0], muted);
@@ -70,6 +72,7 @@ internal sealed partial class ShareWindow
 
         tabs.TabPages.Add(BuildHost());
         tabs.TabPages.Add(BuildViewer());
+        tabs.TabPages.Add(BuildSettings());
         tabs.Selecting += (_, e) => e.Cancel = operation is not null;
         tabs.SelectedIndexChanged += (_, _) => {
             SelectNavigation();
@@ -78,6 +81,7 @@ internal sealed partial class ShareWindow
         };
         shareNav.Click += (_, _) => tabs.SelectedIndex = 0;
         connectNav.Click += (_, _) => tabs.SelectedIndex = 1;
+        settingsNav.Click += (_, _) => OpenSettings(videoSettings);
         expireComputers.Tick += (_, _) => ExpireComputers();
         SelectNavigation();
         ResumeLayout();
@@ -85,55 +89,37 @@ internal sealed partial class ShareWindow
 
     private void SelectNavigation()
     {
-        foreach (var button in new[] { shareNav, connectNav })
+        var navigation = new[] { shareNav, connectNav, settingsNav };
+        for (int i = 0; i < navigation.Length; i++)
         {
-            bool selected = button == (tabs.SelectedIndex == 0 ? shareNav : connectNav);
+            var button = navigation[i];
+            bool selected = i == tabs.SelectedIndex;
             button.BackColor = selected ? Color.FromArgb(32, 65, 78) : Ink;
             button.ForeColor = selected ? Mint : Color.FromArgb(208, 220, 235);
+            button.AccessibleDescription = selected ? "Current page" : null;
         }
     }
 
     private TabPage BuildHost()
     {
         var page = Page("Share this PC");
-        var refresh = TextButton("Refresh addresses");
-        refresh.Click += (_, _) => RefreshAdapters();
-        var network = Stack(Field("Network address", adapter, 215), refresh);
-        video.FormattingEnabled = true;
-        video.Format += (_, e) => {
-            if (e.ListItem is not VideoProfile profile || !profile.UseGpu) return;
-            var kind = profile.Scroll ? "Fast scrolling" : profile.MixedText ? "Text and video" :
-                profile.Hevc444 ? "Sharp text" : "Compatible";
-            string resolution = profile.Height == 2160 ? "4K" : $"{profile.Height}p";
-            e.Value = $"{kind}   ·   {resolution} at {profile.FramesPerSecond} fps";
-        };
-        var quality = Stack(Field("Windows quality", video, 350), autoVideo,
-            Field("Android quality", androidVideo, 350), androidAuto);
-        var summary = LabelOf("", Muted);
-        void ShowQuality()
-        {
-            static string Target(VideoProfile profile) =>
-                $"{(profile.Height == 2160 ? "4K" : profile.Height + "p")} · {profile.FramesPerSecond} fps";
-            var desktop = (VideoProfile)video.SelectedItem!;
-            summary.Text = androidVideo.SelectedItem is VideoProfile phone
-                ? $"Windows  {Target(desktop)}      Android  {Target(phone)}"
-                : $"Windows and Android  {Target(desktop)}";
-        }
-        video.SelectedIndexChanged += (_, _) => ShowQuality();
-        androidVideo.SelectedIndexChanged += (_, _) => ShowQuality();
-        ShowQuality();
+        var edit = TextButton("Change quality");
+        edit.Click += (_, _) => OpenSettings(videoSettings);
         var display = Field("Screen to share", captureDisplay, 350);
         var choices = Stack();
         pairedViewerStatus.Font = pairedHostStatus.Font = new Font(Font, FontStyle.Bold);
         pairedViewerStatus.ForeColor = pairedHostStatus.ForeColor = Ink;
         FillCard(choices, display, keepDisplayAwake, Rule(), pairedViewerStatus, hostHint,
             Row(startNearby, waitForViewer, startInternet, forgetViewer));
-        var preferences = Stack();
-        FillCard(preferences, Disclosure("Video quality", quality), summary, quality, Rule(),
-            Disclosure("Network settings", network), network);
+        var quality = Stack();
+        var summary = Row(Stack(LabelOf("Windows", Muted), windowsSummary), Stack(LabelOf("Android", Muted), androidSummary), edit);
+        summary.WrapContents = false;
+        summary.Controls[0].Margin = summary.Controls[1].Margin = new Padding(0, 0, 20, 0);
+        windowsSummary.Font = androidSummary.Font = new Font("Segoe UI Semibold", 11F);
+        FillCard(quality, summary);
         FillCard(hostManual, LabelOf("Create a private invitation for a device on your network.", Muted),
             Field("Viewer’s IPv4 address", viewerIp, 265), Row(create, pairViewer));
-        AddRows(hostSetup, choices, Row(inviteInternet, Disclosure("Use an invitation code", hostManual)), hostManual, preferences);
+        AddRows(hostSetup, choices, Row(inviteInternet, Disclosure("Invite on local network", hostManual)), hostManual, quality);
 
         BuildComparison(true);
         AddRows(invitationPanel, Field("Invitation code", invitationCode, 330), Row(copy), copyStatus);
@@ -151,7 +137,8 @@ internal sealed partial class ShareWindow
         permissions.Visible = false;
         FillCard(hostSession, nearbyWait, invitationPanel, viewingApproval, hostCompare,
             permissions, autoAccess, autoControl, virtualScreen, virtualHint, Row(copyInternet), controlPanel,
-            showDetails, details, Rule(), Row(stop, stopAndForget));
+            showDetails, details, Rule(), Row(stop, stopAndForget),
+            LabelOf("Stop sharing to switch screens or change settings.", Muted));
         stop.ForeColor = Color.FromArgb(169, 49, 60);
 
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
@@ -177,10 +164,9 @@ internal sealed partial class ShareWindow
         FillCard(preferred, nearbyPanel, pairedHostStatus, savedHelp, Row(connectPaired, forgetHost));
         FillCard(viewerManual, Field("Sharing PC’s IPv4 address", hostIp, 250),
             Field("Invitation code", receivedCode, 350), Row(connect, pairHost));
-        var advanced = Stack(directVideo, lowLatencyPreview, instantCursor);
-        var preferences = Stack();
-        FillCard(preferences, Disclosure("Display settings", advanced), advanced);
-        AddRows(viewerSetup, preferred, Disclosure("Use an invitation code", viewerManual), viewerManual, preferences);
+        var edit = TextButton("Viewer settings");
+        edit.Click += (_, _) => OpenSettings(viewerSettings);
+        AddRows(viewerSetup, preferred, Row(Disclosure("Use an invitation code", viewerManual), edit), viewerManual);
         computers.TextChanged += (_, _) => joinNearby.Enabled = computers.Text.Trim().Length > 0;
         joinNearby.Enabled = false;
         BuildComparison(false);
@@ -336,12 +322,12 @@ internal sealed partial class ShareWindow
 
     private sealed class NavigationButton : Button
     {
-        private readonly bool connect;
+        private readonly Section section;
 
-        public NavigationButton(string label, bool connect)
+        public NavigationButton(string label, Section section)
         {
             Text = label;
-            this.connect = connect;
+            this.section = section;
             Font = new Font("Segoe UI", 10.5F, FontStyle.Bold);
             Height = 46;
             Margin = new Padding(0, 3, 0, 3);
@@ -362,7 +348,18 @@ internal sealed partial class ShareWindow
             g.FillRoundedRectangle(brush, ClientRectangle, new SizeF(8 * scale, 8 * scale));
             using var pen = new Pen(ForeColor, 1.6F * scale) { LineJoin = LineJoin.Round };
             float x = 16 * scale, y = Height / 2f;
-            if (connect)
+            if (section == Section.Settings)
+            {
+                for (int i = -1; i <= 1; i++)
+                {
+                    float center = x + (i == 0 ? 13 : 5) * scale;
+                    float line = y + i * 7 * scale;
+                    g.DrawLine(pen, x, line, center - 2.5F * scale, line);
+                    g.DrawLine(pen, center + 2.5F * scale, line, x + 18 * scale, line);
+                    g.DrawEllipse(pen, center - 2.5F * scale, line - 2.5F * scale, 5 * scale, 5 * scale);
+                }
+            }
+            else if (section == Section.Connect)
             {
                 g.DrawRectangle(pen, x, y - 8 * scale, 18 * scale, 13 * scale);
                 g.DrawLine(pen, x + 9 * scale, y + 5 * scale, x + 9 * scale, y + 8 * scale);
@@ -375,7 +372,8 @@ internal sealed partial class ShareWindow
                 g.DrawLines(pen, new PointF[] { new(x+4*scale,y-4*scale),new(x+9*scale,y-9*scale),new(x+14*scale,y-4*scale) });
             }
             TextRenderer.DrawText(g, Text, Font, new Rectangle((int)(45 * scale), 0, Width - (int)(45 * scale), Height),
-                ForeColor, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine);
+                Enabled ? ForeColor : Color.FromArgb(138, 159, 178),
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine);
             if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -4, -4), ForeColor, fill);
         }
     }

@@ -98,7 +98,13 @@ public final class DesktopControlsTest {
         check(Arrays.equals(compositionKeys("hi","h"),new int[]{8}));
         check(compositionKeys("h","h").length==0);
         try(var session=new LanSession()){
-            var bytes=new ByteArrayOutputStream();
+            var bytes=new ByteArrayOutputStream(){
+                int writes;
+                @Override public synchronized void write(byte[] data,int start,int length){
+                    writes++;
+                    super.write(data,start,length);
+                }
+            };
             field(session,"out").set(session,bytes);
             RemoteControls input=new RemoteControls(session);
             try{
@@ -108,6 +114,7 @@ public final class DesktopControlsTest {
                 input.keys(7,ALT|9);
                 input.wheel(7,-120);
                 writer.submit(()->{}).get(2,TimeUnit.SECONDS);
+                check(bytes.writes==2); // Alt+Tab together, then wheel.
                 session.submitted(7,System.nanoTime()-1_000_000_000L);
                 input.keys(7,CTRL|'C');
                 input.pointer(7,2,.5f,.5f);
@@ -118,6 +125,11 @@ public final class DesktopControlsTest {
                 }
                 check(b.getLong()==7 && b.get()==8 && b.getInt()==(-120<<16));
                 check(!b.hasRemaining());
+                session.receipt(3);
+                field(session,"lastReceipt").setLong(session,System.nanoTime()-180_000_000L);
+                session.receipt(4);
+                b=ByteBuffer.wrap(bytes.toByteArray(),b.limit(),26);
+                for(int id:new int[]{3,4})check(b.getLong()==0 && b.get()==14 && b.getInt()==id);
             }finally{input.close();}
         }
     }
@@ -140,17 +152,20 @@ public final class DesktopControlsTest {
             field(session,"paired").setBoolean(session,true);
             // A timed picture with pointer and caret, then an ordinary picture
             // using the same buffer. Neither optional point should survive it.
+            byte[] timing=new byte[12];timing[8]=120;
             byte[] frames=ByteBuffer.allocate(46).putInt(0x4b000001).putLong(7)
-                .putInt(0x00050006).putInt(0xfffe0001).put(new byte[12]).put((byte)17)
+                .putInt(0x00050006).putInt(0xfffe0001).put(timing).put((byte)17)
                 .putInt(1).putLong(7).put((byte)23).array();
             field(session,"in").set(session,new DataInputStream(new ByteArrayInputStream(frames)));
             var picture=new LanSession.Picture();
             session.read(picture);
+            check(picture.fps==120);
             check(picture.caretX==65534 && picture.caretY==1 && picture.x==5 && picture.y==6 && picture.data[0]==17);
             session.submitted(picture.permission,System.nanoTime());
             session.followCaret=true;
             session.receipt(2);
             session.read(picture);
+            check(picture.fps==0);
             check(picture.caretX==-1 && picture.caretY==-1 && picture.x==-1 && picture.data[0]==23);
             session.followCaret=false;
             session.receipt(4);

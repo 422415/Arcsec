@@ -28,7 +28,7 @@ final class LanSession implements Closeable {
     private static final int POINTER = 13, RECEIVED = 14, AVC = 17, TIMING = 25, HEVC420 = 26;
     private static final int TIMING_FLAG=0x0200_0000, HEVC_FLAG=0x0100_0000;
     boolean preferHevc,enableControl=true,tryDirectReceipts,tryDirectVideo,allowLocalVideo=true,requestFec=true;
-    int height60,height120;
+    int height60,height120,targetHeight,targetFps;
     float displayHz;
     String decoderName;
     private volatile DirectVideo media;
@@ -47,7 +47,7 @@ final class LanSession implements Closeable {
     private static final int ACCEPT_PATH_TIMING=38, PATH_TIMING=0x1000_0000, RELAY_PULSE=-4;
     private static final int ACCEPT_DELIVERY_TIMING=39, DELIVERY_TIMING=0x0400_0000;
     private static final int ACCEPT_WAIT_REASON=40;
-    private static final int TRACK_CARET=41, ANDROID_VIDEO=42, CARET_FLAG=0x0800_0000;
+    private static final int TRACK_CARET=41, ANDROID_VIDEO=42, ANDROID_TARGET=43, CARET_FLAG=0x0800_0000;
     volatile boolean followCaret;
     private boolean caretRequested;
     private boolean samplePaths;
@@ -70,6 +70,7 @@ final class LanSession implements Closeable {
     private final ByteBuffer echo=ByteBuffer.allocate(36);
     private volatile long remoteGrant;
     private volatile long displayedGrant, displayedAt, lastInput;
+    private long lastReceipt;
     private boolean paired;
     String internetCode;
     private static final byte[] NEARBY = ascii("LNS5");
@@ -289,6 +290,7 @@ final class LanSession implements Closeable {
             }
         }
         // The codec selection can release the first capture on the host.
+        if(targetHeight!=0 || targetFps!=0)send(ANDROID_TARGET,(targetHeight<<16)|targetFps);
         if(height60!=0)send(ANDROID_VIDEO,(height60<<16)|height120);
         send(preferHevc?HEVC420:AVC,0);
         send(TIMING,0);
@@ -800,7 +802,9 @@ final class LanSession implements Closeable {
         if(timing)source.readFully(picture.timing,0,delivery?28:extended?20:12);
         boolean key=extended && picture.timing[8]<0;
         if(extended)picture.timing[8]&=127;
-        picture.fps=tryDirectVideo && timing ? picture.timing[8]&255 : 0;
+        // The host supplies its rate on local TLS frames too. Both the
+        // decoder operating rate and Surface pacing depend on this value.
+        picture.fps=timing ? picture.timing[8]&255 : 0;
         if(source!=in && source.available()!=size)throw new IOException("Invalid repaired or UDP picture size.");
         if (picture.data.length<size) picture.data=new byte[Math.max(size,64*1024)];
         source.readFully(picture.data,0,size);
@@ -865,6 +869,17 @@ final class LanSession implements Closeable {
         }
     }
 
+    // Keep one soft-keyboard action together, including modifier releases.
+    // The PC still validates each ordinary 13-byte record independently.
+    synchronized void keyStroke(long grant,int[] keys,int count) throws IOException {
+        if(grant==0 || grant!=inputGrant())return;
+        ByteBuffer stroke=ByteBuffer.allocate(2*count*feedback.length);
+        for(int i=0;i<count;i++)stroke.putLong(grant).put((byte)9).putInt(keys[i]<<16);
+        for(int i=count-1;i>=0;i--)stroke.putLong(grant).put((byte)10).putInt(keys[i]<<16);
+        lastInput=System.nanoTime();
+        out.write(stroke.array());
+    }
+
     boolean interacting(long now){
         long input=lastInput;
         return input!=0 && now-input<200_000_000L;
@@ -922,9 +937,13 @@ final class LanSession implements Closeable {
             send(TRACK_CARET,wanted?1<<16:0);
             caretRequested=wanted;
         }
-        if (id==1 || id%3==0){
+        // On a still desktop the host can send just one picture every 180 ms.
+        // Confirm those promptly so one delayed idle frame cannot expire input.
+        long now=System.nanoTime();
+        if (id==1 || id%3==0 || (lastReceipt!=0 && now-lastReceipt>=100_000_000L)){
             if(direct!=null)echoReceipt(id);
             send(RECEIVED,id);
+            lastReceipt=now;
         }
     }
 

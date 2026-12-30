@@ -92,6 +92,7 @@ final class Style {
     static LinearLayout.LayoutParams fill(){return new LinearLayout.LayoutParams(-1,-2);}
     static LinearLayout.LayoutParams flex(){return new LinearLayout.LayoutParams(0,-2,1);}
     static void insets(View v,int pad) {
+        v.setPadding(pad,pad,pad,pad);
         v.setOnApplyWindowInsetsListener((view,i)->{
             android.graphics.Insets b=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
             view.setPadding(b.left+pad,b.top+pad,b.right+pad,b.bottom+pad);

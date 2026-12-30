@@ -11,7 +11,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Arcsec</AssemblyName>
-    <Version>0.70.0</Version>
+    <Version>0.71.0</Version>
     <ApplicationIcon>Arcsec.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

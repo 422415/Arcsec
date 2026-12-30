@@ -1501,6 +1501,24 @@ foreach (var codec in new[] { FrameCodec.H264, FrameCodec.Hevc420 })
 }
 Console.WriteLine("PASS 60 fps AVC and HEVC 4:2:0 distinguish slow feedback from sender overload");
 
+{
+    using var tls = new SslStream(new MemoryStream());
+    var lan = new Session.VideoReceipts(false, null);
+    for (int i = 0; i < 8; i++) lan.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+    Check(!await lan.WaitForRoomAsync(tls, 120, 36, null, default), "ordinary LAN viewers need no Android feedback");
+    lan.AndroidVideoRequested = true;
+    var wait = lan.WaitForRoomAsync(tls, 120, 36, null, default).AsTask();
+    Check(!wait.IsCompleted, "a slow 4K120 phone bounds the local capture queue");
+    lan.Received(3);
+    Check(!await wait, "a cumulative decode receipt reopens local capture without a route change");
+    var policy = new VideoAdaptation(VideoProfile.Choices[4]);
+    for (int i = 0; i < 12; i++)
+        policy.Observe(new VideoDelivery(FrameCodec.Hevc420, TimeSpan.Zero, 3) { WaitedForRoom = true });
+    Check(policy.BitrateMbps < VideoAdaptation.InitialBitrateMbps && policy.FramesPerSecond == 60,
+        "backpressure lowers automatic quality even when local TCP writes complete immediately");
+    Console.WriteLine("PASS Android local capture waits for decoder progress and adapts to sustained backlog");
+}
+
 var outgoing = new ViewerInputQueue();
 var move = new ControlInput(17, new RemoteInput(InputKind.Move, 1, 2));
 var newest = new ControlInput(17, new RemoteInput(InputKind.Move, 7, 9));
@@ -1916,11 +1934,11 @@ listener.Start();
 try
 {
     var phoneGrant = new InputGrant(_ => { }, () => { });
-    var androidSizes = new List<(int, int)>();
+    var androidSizes = new List<(int, int, int, int)>();
     var server = Session.ShareAsync(listener, local, legacyInvitation, (_, _) => Task.FromResult(true),
         () => new VideoFrame(FrameCodec.Jpeg, frame, pointer), legacyStop.Token, grant: phoneGrant,
         readCaret: () => new FramePointer(65534, 1),
-        setAndroidVideo: (height60, height120) => androidSizes.Add((height60, height120)));
+        setAndroidVideo: (height60, height120, height, fps) => androidSizes.Add((height60, height120, height, fps)));
     var legacySecret = Convert.FromBase64String(legacyInvitation.Code.Replace('-', '+').Replace('_', '/'));
     try
     {
@@ -1946,6 +1964,8 @@ try
         // The phone requests the extra position only after opening its keyboard.
         phoneGrant.Allow();
         var preference = new byte[RemoteInput.WireSize];
+        new RemoteInput((InputKind)43, 720, 120).Write(preference, 0);
+        await tls.WriteAsync(preference, legacyStop.Token);
         new RemoteInput((InputKind)42, 2160, 1440).Write(preference, 0);
         await tls.WriteAsync(preference, legacyStop.Token);
         await tls.WriteAsync(preference, legacyStop.Token);
@@ -1984,7 +2004,7 @@ try
         legacyStop.Cancel();
         await ObserveStopAsync(server);
     }
-    Check(androidSizes.SequenceEqual([(2160, 1440)]), "Android declares decoder limits once per connection");
+    Check(androidSizes.SequenceEqual([(2160, 1440, 720, 120)]), "Android sends a separate target and decoder limits once per connection");
     Console.WriteLine("PASS viewers without cursor capability keep the original frame format");
 }
 finally { listener.Stop(); }
@@ -2003,6 +2023,14 @@ Check(uhd.ForAndroid(2160, 2160) is { Width: 3840, Height: 2160, FramesPerSecond
     && VideoProfile.AndroidChoices.Single(p => p.Height == 720 && p.FramesPerSecond == 30)
         .ForAndroid(2160, 2160) is { Width: 1280, Height: 720, FramesPerSecond: 30 }
     && uhd.Hevc444 && uhd.FramesPerSecond == 120, "Android caps preserve the Windows profile");
+var hdPhone = VideoProfile.AndroidChoices.Single(p => p.Height == 1080 && p.FramesPerSecond == 60);
+Check(hdPhone.ForAndroid(2160, 1440, 2160, 120) is { Height: 2160, FramesPerSecond: 60 }
+    && hdPhone.ForAndroid(2160, 2160, 2160, 120, limitToProfile: true) == hdPhone
+    && hdPhone.ForAndroid(1080, 720, 720, 120) is { Height: 720, FramesPerSecond: 120 }
+    && hdPhone.ForAndroid(1080, 720, 0, 30) is { Height: 1080, FramesPerSecond: 30 }
+    && !new RemoteInput(InputKind.AndroidTarget, 1440, 255).IsValid
+    && !new RemoteInput(InputKind.AndroidTarget, 4000, 60).IsValid,
+    "Android quality requests respect explicit PC limits and decoder support");
 
 foreach (int targetRate in new[] { 60, 120 })
 {

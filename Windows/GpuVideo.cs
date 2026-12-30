@@ -441,8 +441,10 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
                 else
                 {
                     activeDevice = devices?.Take() ?? 0;
+                    // The mobile encoder flag bounds keyframe bursts and suppresses
+                    // idle copies. Local Wi-Fi needs the same pacing as Internet video.
                     var result = NativeVideo.LanOpenVideoEncoder(DisplayName, encoderRate, bitrate, useWindowsCapture ? 1 : 0,
-                        (useHevc ? 1 : useMain420 ? 2 : 0) | (internet ? 4 : 0),
+                        (useHevc ? 1 : useMain420 ? 2 : 0) | (internet || android ? 4 : 0),
                         reducedResolution ? 1280 : large ? profile.Width : Math.Min(profile.Width, Session.MaximumWidth),
                         reducedResolution ? 720 : large ? profile.Height : Math.Min(profile.Height, Session.MaximumHeight),
                         ref activeDevice, out encoder, out stage);
