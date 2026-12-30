@@ -363,7 +363,8 @@ internal sealed class DirectVideo : IDisposable
     public async ValueTask<TimeSpan> SendAsync(ReadOnlyMemory<byte> header, ReadOnlyMemory<byte> data, int fps, CancellationToken stop,
         Func<TimeSpan, CancellationToken, ValueTask>? waitForFrame = null, uint pending = 0,
         double targetMbps = 0, bool independent = false, bool hevc = false, VideoDelivery previous = default,
-        bool recentProgress = false, bool returning = false, bool afterStall = false, bool stallKey = false)
+        bool recentProgress = false, bool returning = false, bool afterStall = false, bool stallKey = false,
+        Action? submitScrollFrame = null)
     {
         uint id = checked(++last);
         if (independent) lastIndependent = id;
@@ -423,6 +424,18 @@ internal sealed class DirectVideo : IDisposable
                             FitsWireBudget(through, (int)(targetMbps * 125 * 220));
                     }
                     var delay = pacer.NextDelay(elapsed, draining);
+                    // Use only the last pacing gap on a flowing route. The current
+                    // picture is sealed and the next output stays in the encoder
+                    // until the normal ACK gate opens. Keep the packet deadline.
+                    if (submitScrollFrame != null && i == parts + stripes - 1 && fps == 120 &&
+                        hevc && !independent && !returning && recentProgress && pending <= 5 &&
+                        delay.TotalMilliseconds is >= .5 and <= 5)
+                    {
+                        var due = elapsed + delay;
+                        submitScrollFrame();
+                        elapsed = Stopwatch.GetElapsedTime(started);
+                        delay = due > elapsed ? due - elapsed : TimeSpan.Zero;
+                    }
                     if (waitForFrame is not null && delay > spinLimit)
                         await waitForFrame(delay, stop);
                     else if (delay > TimeSpan.Zero)

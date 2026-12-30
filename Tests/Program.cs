@@ -1197,6 +1197,13 @@ for (uint i = 1; i <= 180; ++i)
 Check(scroll120.BitrateMbps == 3, "stale ACKs, repair overhead and sparse desktop changes cannot earn scroll probes");
 for (uint i = 181; i <= 420; ++i) scroll120.Observe(steadySwipe with { ReceiptNumber = i });
 Check(scroll120.BitrateMbps == 5 && scroll120.FramesPerSecond == 120, "clean 33 fps 4K scrolling restores quality at a 120 fps cap");
+var recoveringSwipe = new VideoAdaptation(VideoProfile.AndroidChoices.Single(p => p.Height == 2160 && p.FramesPerSecond == 120), internet: true);
+recoveringSwipe.EncoderStarted(1.75, true);
+var lightSwipe = steadySwipe with { PictureBytes = 1450, WireBytes = 1580, SendInterval = TimeSpan.FromMilliseconds(13) };
+for (uint i = 1; i <= 24; ++i) recoveringSwipe.Observe(lightSwipe with { ReceiptNumber = i });
+Check(recoveringSwipe.BitrateMbps == 2, "fresh 4K swipe receipts can restore the emergency rate in two windows");
+for (uint i = 25; i <= 108; ++i) recoveringSwipe.Observe(lightSwipe with { ReceiptNumber = i });
+Check(recoveringSwipe.BitrateMbps == 3.5, "sustained low-cost 4K swipes recover past startup without extra repair traffic");
 var settlingHevc = new VideoAdaptation(VideoProfile.Choices[4], internet: true) { DeferHevcProbesDuringBackoff = true };
 settlingHevc.EncoderStarted(3.25, true);
 for (uint i = 1; i <= 60; ++i)

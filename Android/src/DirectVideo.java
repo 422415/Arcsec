@@ -1093,8 +1093,11 @@ final class DirectVideo implements Closeable {
                 }
                 // A matching host pulse buys at most one 180 ms refresh plus
                 // jitter. Any fragment or successor resumes normal repair.
-                confirmedIdle=newest<next && waiting<210_000_000L &&
-                        probes!=null && probes.idleAfter(next-1,now);
+                int idleThrough=newest<next && probes!=null?probes.idleThrough(now):0;
+                confirmedIdle=idleThrough>0 && idleThrough==next-1 && waiting<210_000_000L;
+                // A fresh pulse beyond our last picture proves Windows already
+                // sent the missing update, even if the desktop is now still.
+                boolean announced=iroh && idleThrough>=next;
                 boolean idle=confirmedIdle || (session.tryLanVideo && newest<next && waiting<200_000_000L);
                 // A lone unfinished head can be stranded by a route outage.
                 // Later pictures still take the ordered repair path.
@@ -1106,12 +1109,20 @@ final class DirectVideo implements Closeable {
                 // are quiet. Keep sending receipts and repairing known holes.
                 boolean quiet=moving && newest<next && probes!=null && waiting>=70_000_000L &&
                         probes.relayQuiet(timing.started,now);
-                if(!idle && moving && !quiet && picture==null && newest<next && requested[next%WINDOW]==0 &&
-                        waiting>=Math.max(115_000_000L,roundTrip*2) && now>=wholeAfter){
-                    request(next,-1);
-                    requested[next%WINDOW]=1;
-                    wholeRequests++;
-                    wholeAfter=now+40_000_000L;
+                if(!idle && moving && !quiet && picture==null && newest<next && requested[next%WINDOW]==0){
+                    // On iroh, sustained timely stream pulses during a datagram
+                    // gap justify one earlier retry. Don't race a pending copy.
+                    boolean early=iroh && fastFeedback && !askedRelay && probes!=null &&
+                            probes.recoveredRelay(timing.started,now);
+                    long retry=early?Math.max(70_000_000L,roundTrip+20_000_000L):Math.max(115_000_000L,roundTrip*2);
+                    long due=Math.max(wholeAfter,timing.started+retry);
+                    if(now<due)wake=Math.min(wake,due);
+                    else{
+                        request(next,-1);
+                        requested[next%WINDOW]=1;
+                        wholeRequests++;
+                        wholeAfter=now+40_000_000L;
+                    }
                 }
                 // An ongoing keyframe can span many packets. Leave it alone
                 // while data is still flowing and no successor has arrived.
@@ -1120,7 +1131,7 @@ final class DirectVideo implements Closeable {
                     // Probe spacing can recover well before the copy EWMA.
                     // Try normal timing once the cooldown has expired. Never
                     // overlap a batch.
-                    boolean later=newest>next;
+                    boolean later=newest>next || announced;
                     boolean paired=moving && !later && probes!=null && !session.awaitingCopy();
                     boolean recovered=paired && (backoff!=0 || slowRoute(delay)) &&
                             probes.recoveredRelay(timing.started,now);

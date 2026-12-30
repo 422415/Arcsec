@@ -144,7 +144,8 @@ public:
 
     template<class CheckRepeat>
     void WaitUntil(std::chrono::steady_clock::time_point deadline, LONG64* press100ns, CheckRepeat repeated,
-                   bool video, bool startPacer = true) {
+                   bool video, bool startPacer = true,
+                   std::chrono::steady_clock::time_point earliest = std::chrono::steady_clock::time_point::min()) {
         std::unique_lock guard(pending->mutex);
         if (startPacer && deferredFps) pending->pacer = CapturePacer(std::exchange(deferredFps, 0U));
         pending->pacer.TrackVideo(video);
@@ -180,7 +181,8 @@ public:
                 if (pending->pacer.SampleFirst()) held = pending->latest;
             }
             // A press can shorten the pending deadline without consuming a slot.
-            const auto wake = pending->latest ? std::min(deadline, pending->pacer.ReleaseTime()) : deadline;
+            const auto wake = pending->latest ?
+                std::min(deadline, std::max(earliest, pending->pacer.ReleaseTime())) : deadline;
             if (now >= wake) break;
             // The last update of a burst has no newer callback to wake us.
             // A normal timed wait can oversleep its release by a whole tick.

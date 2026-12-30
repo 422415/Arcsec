@@ -312,6 +312,8 @@ struct Encoder {
         return std::chrono::milliseconds(idleFrames < 2 ? 80 : 250);
     }
     std::chrono::steady_clock::time_point lastGraphicsInput{};
+    std::chrono::steady_clock::time_point nextScrollSlot{};
+    bool scrollSubmitted = false;
     UINT graphicsInputsInFlight = 0;
     // Capture-thread counts since the last output. An arrival alone does
     // not prove a pixel changed. Reuse the existing GPU comparison results.
@@ -862,6 +864,13 @@ struct Encoder {
         TRY(sample->SetSampleDuration(duration));
         if (row) row->submit = EncoderTrace::Now();
         TRY(transform.codec->ProcessInput(transform.inputId, sample.Get(), 0));
+        // Use capture start, so conversion and encoding consume part of the
+        // slot. Keep sub-ms timer jitter on grid without banking idle credit.
+        if (main420 && graphicsCapture && internet) {
+            if (start < nextScrollSlot || start - nextScrollSlot > std::chrono::milliseconds(1))
+                nextScrollSlot = start;
+            nextScrollSlot += std::chrono::nanoseconds(duration * 100);
+        }
         if (graphicsCapture || internet)
             lastGraphicsInput = std::chrono::steady_clock::now();
         if (graphicsCapture) ++graphicsInputsInFlight;
@@ -913,25 +922,7 @@ struct Encoder {
         return S_OK;
     }
 
-    HRESULT Poll(BYTE* destination, UINT capacity, UINT* written, bool& submitted) {
-        if (trace) ++trace->polls;
-        *written = 0;
-        if (hevc) {
-            TracePacket* packet = nullptr;
-            HRESULT received = ReceiveHevc(destination, capacity, written, packet);
-            TRY(received);
-            if (!submitted && graphicsInputsInFlight < 2) {
-                const HRESULT hr = Submit();
-                TRY(hr);
-                submitted = hr == S_OK;
-                // Sending a frame can make a packet ready synchronously. Check once
-                // before returning to the caller's timed wait.
-                if (received == S_FALSE && submitted)
-                    received = ReceiveHevc(destination, capacity, written, packet);
-            }
-            if (packet) packet->returned = EncoderTrace::Now();
-            return received;
-        }
+    HRESULT ReadEncoderEvents() {
         for (int i = 0; i < 32; ++i) {
             ComPtr<IMFMediaEvent> event;
             HRESULT result = events->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event);
@@ -951,6 +942,29 @@ struct Encoder {
                 if (trace) ++trace->haveOutput;
             }
         }
+        return S_OK;
+    }
+
+    HRESULT Poll(BYTE* destination, UINT capacity, UINT* written, bool& submitted) {
+        if (trace) ++trace->polls;
+        *written = 0;
+        if (hevc) {
+            TracePacket* packet = nullptr;
+            HRESULT received = ReceiveHevc(destination, capacity, written, packet);
+            TRY(received);
+            if (!submitted && graphicsInputsInFlight < 2) {
+                const HRESULT hr = Submit();
+                TRY(hr);
+                submitted = hr == S_OK;
+                // Sending a frame can make a packet ready synchronously. Check once
+                // before returning to the caller's timed wait.
+                if (received == S_FALSE && submitted)
+                    received = ReceiveHevc(destination, capacity, written, packet);
+            }
+            if (packet) packet->returned = EncoderTrace::Now();
+            return received;
+        }
+        TRY(ReadEncoderEvents());
         TracePacket* packet = nullptr;
         if (outputs) {
             packet = trace ? trace->Packet() : nullptr;
@@ -1464,6 +1478,7 @@ extern "C" __declspec(dllexport) HRESULT __cdecl LanResizeInternetHevc(
     enc->expandRefresh = {};
     enc->refreshPixels.Reset();
     enc->requests = enc->outputs = enc->graphicsInputsInFlight = 0;
+    enc->scrollSubmitted = false;
     enc->sentFirst = enc->preparedDesktop = enc->skippedIdle = false;
     enc->lastGraphicsInput = {};
     enc->refreshTime = -1;
@@ -1481,11 +1496,29 @@ extern "C" __declspec(dllexport) HRESULT __cdecl LanCreateDisplayEncoder(
 // WGC release signal and keep the existing pixel comparison and idle clock.
 extern "C" __declspec(dllexport) BOOL __cdecl LanWaitForScrollFrame(void* encoder, UINT fps) {
     auto* codec = static_cast<Encoder*>(encoder);
+    if (codec && codec->scrollSubmitted) return TRUE;
     if (!codec || !codec->graphicsCapture || !codec->main420 || codec->preparedDesktop ||
         codec->graphicsInputsInFlight || (fps != 60 && fps != 120)) return FALSE;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(1000000 / fps);
-    codec->graphicsCapture->WaitUntil(deadline, nullptr, [] { return false; }, false, false);
+    codec->graphicsCapture->WaitUntil(deadline, nullptr, [] { return false; }, false, false,
+        fps == 120 ? codec->nextScrollSlot : Encoder::Clock::time_point::min());
     return TRUE;
+}
+
+// A paced datagram write can overlap one HEVC input. Do not wait for
+// a surface, an input request or output here. The normal poll owns output.
+extern "C" __declspec(dllexport) HRESULT __cdecl LanSubmitScrollFrame(void* encoder) {
+    auto* codec = static_cast<Encoder*>(encoder);
+    if (!codec || !codec->graphicsCapture || !codec->main420 || !codec->internet ||
+        codec->preparedDesktop || codec->graphicsInputsInFlight || codec->scrollSubmitted ||
+        Encoder::Clock::now() < codec->nextScrollSlot) return S_FALSE;
+    Apartment apartment;
+    TRY(apartment.result);
+    TRY(codec->ReadEncoderEvents());
+    if (!codec->requests || codec->outputs) return S_FALSE;
+    const HRESULT result = codec->Submit();
+    codec->scrollSubmitted = result == S_OK;
+    return result;
 }
 
 extern "C" __declspec(dllexport) void __cdecl LanWaitForInteractiveFrame(void* encoder, LONG64* press100ns) {
@@ -1636,7 +1669,7 @@ extern "C" __declspec(dllexport) HRESULT __cdecl LanEncodeFrameWithBudget(
     auto* codec = static_cast<Encoder*>(encoder);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
     codec->skippedIdle = false;
-    bool submitted = false;
+    bool submitted = std::exchange(codec->scrollSubmitted, false);
     for (;;) {
         const HRESULT result = codec->Poll(bytes, capacity, length, submitted);
         if (result != S_FALSE) {

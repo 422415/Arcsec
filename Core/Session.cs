@@ -99,7 +99,8 @@ public static class Session
         bool internet = false, Action? requestKeyFrame = null, Action? stageLatest = null,
         bool trialShortRefresh = false, Func<FramePointer?>? readCaret = null, TcpClient? acceptedClient = null, byte[]? internetTicket = null,
         Action<int, int, int, int>? setAndroidVideo = null, int savedLanPrefix = 0,
-        Func<bool>? skippedIdle = null, Func<ushort, ushort, ushort, ushort>? bindMedia = null)
+        Func<bool>? skippedIdle = null, Func<ushort, ushort, ushort, ushort>? bindMedia = null,
+        Action? submitScrollFrame = null)
     {
         bool internetInvite = invitation is { IsInternet: true };
         if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
@@ -244,6 +245,7 @@ public static class Session
             var receipts = new VideoReceipts(internet, direct?.Video) {
                 Retry = retry, RequestKeyFrame = requestKeyFrame, StageLatest = stageLatest, ReadCaret = readCaret,
                 TrialShortRefresh = trialShortRefresh,
+                SubmitScrollFrame = submitScrollFrame,
                 SkippedIdle = skippedIdle, SourceTiming = protocol == mediaWithSource || protocol == setupWithSource
             };
             async Task Receive(CancellationToken token)
@@ -313,6 +315,7 @@ public static class Session
         public Action? RequestKeyFrame { get; init; }
         public bool TrialShortRefresh { get; init; }
         public Action? StageLatest { get; init; }
+        public Action? SubmitScrollFrame { get; init; }
         public Func<FramePointer?>? ReadCaret { get; init; }
         public volatile bool CaretRequested;
         private DirectVideo? suspended;
@@ -1567,6 +1570,8 @@ public static class Session
                 paced = await udp.SendAsync(header.AsMemory(0, headerLength), data, rate, write.Token, waitForFrame,
                     pending, encoded.TargetMbps, independent, hevc: encoded.Codec == FrameCodec.Hevc420,
                     recentProgress: receipts.RecentProgress, returning: resuming, stallKey: stallKey,
+                    submitScrollFrame: (encoded.SourceCounts >> 63) != 0 && now - beforeRoom < interval / 2
+                        ? receipts.SubmitScrollFrame : null,
                     afterStall: !resuming && now - beforeRoom >= interval / 2 && sendInterval.TotalMilliseconds >= 50,
                     previous: now - beforeRoom >= interval / 2 || sendInterval.TotalMilliseconds > 2500.0 / rate
                         ? default : previous);
