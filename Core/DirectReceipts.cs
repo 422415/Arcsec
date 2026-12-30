@@ -18,7 +18,8 @@ internal sealed class DirectReceipts : IDisposable
     private DirectReceipts(UdpClient socket) => this.socket = socket;
 
     public static async Task<DirectReceipts?> OpenAsync(SslStream tls, bool video, CancellationToken stop,
-        byte[]? retryCandidates = null, Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask>? write = null)
+        byte[]? retryCandidates = null, Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask>? write = null,
+        (IPAddress Host, IPAddress Viewer)? lan = null)
     {
         DirectReceipts? direct = null;
         IPEndPoint? address = null;
@@ -26,8 +27,16 @@ internal sealed class DirectReceipts : IDisposable
         {
             try
             {
-                direct = new DirectReceipts(new UdpClient(0));
-                address = await direct.DiscoverAsync(stop);
+                if (lan is { } local)
+                {
+                    direct = new DirectReceipts(new UdpClient(new IPEndPoint(local.Host, 0)));
+                    address = (IPEndPoint)direct.socket.Client.LocalEndPoint!;
+                }
+                else
+                {
+                    direct = new DirectReceipts(new UdpClient(0));
+                    address = await direct.DiscoverAsync(stop);
+                }
             }
             catch (SocketException) { }
             catch (OperationCanceledException) when (!stop.IsCancellationRequested) { }
@@ -41,8 +50,11 @@ internal sealed class DirectReceipts : IDisposable
                     timeout.CancelAfter(TimeSpan.FromSeconds(6));
                     await tls.ReadExactlyAsync(candidates, timeout.Token);
                 }
-                if (address is null || !DirectVideo.IsPublic(address) || !AesGcm.IsSupported ||
-                    !DirectVideo.IsPublic(DirectVideo.Endpoint(candidates)))
+                var peer = DirectVideo.Endpoint(candidates);
+                bool valid = lan is { } network
+                    ? peer.Port > 1023 && peer.Address.Equals(network.Viewer)
+                    : address is not null && DirectVideo.IsPublic(address) && DirectVideo.IsPublic(peer);
+                if (address is null || !AesGcm.IsSupported || !valid)
                 {
                     await write(new byte[76], stop);
                     return null;
@@ -211,9 +223,9 @@ internal sealed class DirectReceipts : IDisposable
     }
 }
 
-// Only used when initial LNI3 negotiation failed. Run discovery and challenge
-// checks alongside relay playback. Only the picture writer may write to TLS.
-internal sealed class DirectRetry : IDisposable
+// Verify direct video alongside TLS playback, either on the saved LAN
+// connection or after an Internet route failed. Only the picture writer writes TLS.
+internal sealed class DirectRetry((IPAddress Host, IPAddress Viewer)? lan = null) : IDisposable
 {
     private readonly Channel<byte[]> attempts = Channel.CreateBounded<byte[]>(1);
     private readonly byte[] candidate = new byte[12];
@@ -222,8 +234,9 @@ internal sealed class DirectRetry : IDisposable
     private sealed record Reply(byte[] Record, TaskCompletionSource Sent);
     private volatile Reply? pending;
 
-    public void Candidate(RemoteInput input)
+    public void Candidate(RemoteInput input, bool android)
     {
+        if (lan is not null && !android) return;
         int part = input.Kind - InputKind.RetryCandidate1;
         if (part == 0) cursor = 0;
         if (part != cursor) return;
@@ -263,7 +276,7 @@ internal sealed class DirectRetry : IDisposable
             while (true)
             {
                 var addresses = await attempts.Reader.ReadAsync(stop);
-                active = await DirectReceipts.OpenAsync(tls, true, stop, addresses, QueueAsync);
+                active = await DirectReceipts.OpenAsync(tls, true, stop, addresses, QueueAsync, lan);
                 if (active?.Video is { } video)
                 {
                     attach(video);

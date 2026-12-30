@@ -217,7 +217,11 @@ public static class Session
                 await tls.WriteAsync(internetTicket, stop);
             int viewerDrawsPointer = 0;
             using var direct = directRequested ? await DirectReceipts.OpenAsync(tls, directVideo, stop) : null;
-            using var retry = directVideo && direct is null ? new DirectRetry() : null;
+            // A saved phone can offer a local UDP port while the first TLS
+            // pictures are playing. Use the authenticated socket's addresses.
+            using var retry = !internet && invitation is null && setAndroidVideo is not null
+                ? new DirectRetry((bound.Address, peer))
+                : directVideo && direct is null ? new DirectRetry() : null;
             var receipts = new VideoReceipts(internet, direct?.Video) {
                 Retry = retry, RequestKeyFrame = requestKeyFrame, StageLatest = stageLatest, ReadCaret = readCaret
             };
@@ -460,7 +464,7 @@ public static class Session
         {
             lock (sync)
             {
-                if (!internet) return;
+                if (!internet && Retry is null) return;
                 if (id == 0)
                 {
                     RelayRepairEnabled = true;
@@ -734,7 +738,7 @@ public static class Session
                 Task? drain = null;
                 lock (sync)
                 {
-                    if (!internet)
+                    if (!internet && Video is null && suspended is null)
                     {
                         // A local TCP write can finish long before the phone decodes it.
                         // Leave room for receipts every third picture, then wait before
@@ -1196,7 +1200,7 @@ public static class Session
                 {
                     latestMs = elapsed;
                     receiptMs = receiptMs.HasValue ? receiptMs.Value * 0.75 + elapsed * 0.25 : elapsed;
-                    if (internet) baselineMs = Math.Min(elapsed, (baselineMs ?? elapsed) + 0.05);
+                    if (internet || Video is not null) baselineMs = Math.Min(elapsed, (baselineMs ?? elapsed) + 0.05);
                 }
             }
             if (VideoTrace.Log.IsEnabled()) VideoTrace.Log.FrameReceipt(count, elapsed);
@@ -1217,7 +1221,7 @@ public static class Session
                       WireBytes = Video?.TakeWireBytes() ?? 0,
                       SharedPause = Video?.TakeSharedPause() ?? false,
                       DirectMedia = Video is not null,
-                      RelayFallback = Video is null && (suspended is not null || Retry is not null),
+                      RelayFallback = internet && Video is null && (suspended is not null || Retry is not null),
                       AcceptsSparseVideo = SparseVideoRequested, AcceptsMixedText = MixedTextRequested,
                       AcceptsLargeMixedText = LargeMixedTextRequested, AcceptsScroll = ScrollRequested };
         }
@@ -1579,7 +1583,7 @@ public static class Session
                         else if (input.Kind == InputKind.AcceptXor12)
                             receipts.EnableParity();
                         else if (input.Kind is >= InputKind.RetryCandidate1 and <= InputKind.RetryCandidate3)
-                            receipts.Retry?.Candidate(input);
+                            receipts.Retry?.Candidate(input, receipts.AndroidVideoRequested);
                         else if (input.Kind == InputKind.RelayRepair)
                             receipts.RequestRepair(input.ReceivedFrameCount);
                         else if (input.Kind == InputKind.AcceptRelayWindow)

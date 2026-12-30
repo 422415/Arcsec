@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.61.0 viewer with the Windows 0.71.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.62.0 viewer with the Windows 0.72.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.61.0 over versions 0.1.1 through 0.60.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.62.0 over versions 0.1.1 through 0.61.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -18,6 +18,8 @@ If you already have saved PCs, tap **+ Add PC** for local addresses and Internet
 Paired phones can [control the desktop](#while-watching) with touch, the on-screen keyboard or attached devices. Clear **Allow keyboard and mouse automatically** on the PC for view-only access. **Revoke control** stops input now and disables automatic control for future sessions. Clear **Automatically allow viewing** to require host approval each time. The host saves both choices. You can also turn off **Settings → Controls → Remote control** on the phone.
 
 The host remembers one viewer. To keep an existing pairing, open **Invite on local network** on the host, enter the phone address shown in Arcsec and create a one-time invitation. On the phone enter the host address and the private invitation code. Approve viewing on the PC.
+
+When you reconnect to a saved PC, **Settings → Connection → Direct video** lets the app send video over encrypted UDP on your LAN. Input stays on the secure TCP connection. Tap **Show stats** to check for **UDP · local network**. Older hosts and networks that block UDP keep video on TCP. Local connections skip public address discovery.
 
 ## Away from home
 
@@ -39,7 +41,7 @@ For a weak mobile signal, leave automatic quality on in **Settings** on the PC. 
 
 If the first UDP check fails, the phone retries while video plays through the relay. With HEVC enabled, the phone starts looking for a new route while waiting for the first relay picture. It negotiates the same timing and recovery features for either starting route. If fresh fragments of the expected picture arrive during recovery, the phone gives them up to 180 ms to finish within the existing 800 ms limit. After a direct stream drops to the relay, the phone tests that path again. Two successful checks allow direct video to resume. **Copy logs** shows the picture where each switch occurred. If Internet playback from a saved PC times out or the socket connection breaks, the app tries one fresh connection while open. Cancel or leave the app to stop it.
 
-Open **Settings → Internet** to adjust direct video and packet recovery for future sessions. **Direct video** is on by default. Both devices check their public addresses using [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) and share their public and local addresses with each other over the paired connection. If the UDP checks succeed, video travels directly. Control stays on the encrypted relay. If UDP is blocked or stops working, the app uses the relay for video too.
+Open **Settings → Connection** to adjust direct video and packet recovery for future sessions. **Direct video** is on by default. For Internet sessions, both devices check their public addresses using [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) and share their public and local addresses with each other over the paired connection. If the UDP checks succeed, video travels directly. Control stays on the encrypted relay. If UDP is blocked or stops working, the app uses the relay for video too.
 
 **Recover lost packets** lets the phone rebuild one missing fragment per group without a round trip. Windows protects startup, keyframes and large pictures. On a struggling connection at up to 5 Mb/s it also prioritizes small pictures with two to five fragments. At 3 Mb/s or higher, Windows 0.35.0 also uses available parity credit for HEVC pictures with six to twelve fragments. Clear the option to save mobile data. The phone acknowledges complete pictures immediately and repeats the latest acknowledgment during short pauses. During motion at 50 fps or higher with a measured round trip of at most 80 ms, the first repeat can go out after 40 ms of silence. A pause of 50 ms between fragments can also trigger a repeat. Only decoder feedback can refresh existing control permission.
 
