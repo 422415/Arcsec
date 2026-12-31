@@ -173,6 +173,9 @@ final class RemoteControls {
     void wheel(long grant,int delta){
         if(delta!=0)send(grant,8,Math.max(-1200,Math.min(1200,delta)),0);
     }
+    void wheelAt(long grant,float u,float v,int delta){
+        if(delta!=0)enqueue(()->session.wheelAt(grant,coordinate(u),coordinate(v),Math.max(-1200,Math.min(1200,delta))));
+    }
 
     boolean mouse(MotionEvent e,View surface,int w,int h){
         if(!e.isFromSource(InputDevice.SOURCE_MOUSE) || session.inputGrant()==0)return false;
@@ -192,8 +195,7 @@ final class RemoteControls {
         buttons=next;
         if(action==MotionEvent.ACTION_SCROLL){
             int wheel=Math.round(e.getAxisValue(MotionEvent.AXIS_VSCROLL)*120);
-            send(1,x,y);
-            wheel(session.inputGrant(),wheel);
+            wheelAt(session.inputGrant(),u,v,wheel);
         }else if((action==MotionEvent.ACTION_MOVE || action==MotionEvent.ACTION_HOVER_MOVE)
                 && e.getEventTime()-lastMove>=8){
             lastMove=e.getEventTime();

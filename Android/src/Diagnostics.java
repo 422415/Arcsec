@@ -28,6 +28,9 @@ final class Diagnostics {
     private long swipeArrivals,swipeTaken,swipeChecks,swipeChanged,swipePictures;
     private double swipeMs;
     private boolean scrolling;
+    private int quietWheelMs,longestQuietWheelMs,quietWheelRuns,quietWheelEvents,quietSurfaces;
+    private final int[] wheelTargets=new int[4];
+    volatile boolean scrollStalled;
     private int udpPictures,repairRounds,recovered,receiptRepeats,gaps50,gaps100;
     private int wholeRequests,copyRequests,copyWins,copyDeferrals;
     private int aheadRequests,aheadReady;
@@ -404,8 +407,25 @@ final class Diagnostics {
 
     // A shorter run of repeats can be ordinary scrolling at a lower source
     // rate. Only remove sustained, confirmed pauses, never a long gap alone.
-    synchronized void activity(long arrived,int skippedMs,byte[] timing){
+    synchronized void activity(long arrived,int skippedMs,byte[] timing,long counts,int wheelTarget){
         hasActivity=true;
+        // A sparse desktop can also mean an app isn't responding to wheel
+        // input. Count only actual wheel events, never the 300 ms tail.
+        int wheel=(int)(counts>>>56)&127, surfaces=(int)(counts>>>48)&255;
+        if(skippedMs>=75 && wheel>=2 && surfaces<=2 && lastReceive!=0){
+            quietWheelMs+=skippedMs;
+            quietWheelEvents+=wheel;
+            quietSurfaces+=surfaces;
+            wheelTargets[wheelTarget<4?wheelTarget:0]++;
+            if(quietWheelMs>=320){
+                if(!scrollStalled)quietWheelRuns++;
+                scrollStalled=true;
+                longestQuietWheelMs=Math.max(longestQuietWheelMs,quietWheelMs);
+            }
+            return; // Keep unresponsive scrolling in the motion measurements.
+        }
+        quietWheelMs=0;
+        scrollStalled=false;
         if(skippedMs<75 || lastReceive==0)return;
         int fps=timing[8]&127;
         double expected=Math.min(ms(timing,4),Math.min(180,skippedMs)+1000.0/Math.max(30,fps));
@@ -590,6 +610,11 @@ final class Diagnostics {
         if(swipeMs>0)out.append(String.format(Locale.US,
             "Scrolling incl. 300 ms tail (%.2f s) · Windows surfaces / captured / sent per second %.1f / %.1f / %.1f · pixel pairs changed %d/%d sampled\n",
             swipeMs/1000,swipeArrivals*1000.0/swipeMs,swipeTaken*1000.0/swipeMs,swipePictures*1000.0/swipeMs,swipeChanged,swipeChecks));
+        if(quietWheelEvents>0)out.append(String.format(Locale.US,
+            "Wheel input with few desktop updates (including page edges) · %d events, %d Windows surfaces, sustained pauses %d, longest %d ms\n"+
+            "Wheel target samples (foreground / other window / mouse captured / unknown) %d / %d / %d / %d\n",
+            quietWheelEvents,quietSurfaces,quietWheelRuns,longestQuietWheelMs,
+            wheelTargets[1],wheelTargets[2],wheelTargets[3],wheelTargets[0]));
         if(renders>0)out.append("Callbacks by reported display rate (60 / 120 / other Hz) ")
             .append(at60).append(" / ").append(at120).append(" / ").append(renders-at60-at120).append('\n');
         if(hasTimings){

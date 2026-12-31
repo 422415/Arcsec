@@ -26,6 +26,14 @@ public readonly record struct VideoDelivery(FrameCodec Codec, TimeSpan WriteTime
     internal bool FastFeedback => DirectMedia && ReceiptNumber != 0 && PendingFrames is >= 0 and <= 2 &&
         BaselineReceiptTime is { TotalMilliseconds: <= 10 } && ReceiptTime is { TotalMilliseconds: <= 15 } &&
         LatestReceiptTime is { TotalMilliseconds: <= 15 } && !WaitedForRoom && !SharedPause;
+
+    // A local link can go from a 5 ms ACK to a queue of a dozen frames
+    // before the smoothed RTT crosses 65 ms. Check outstanding work too.
+    internal bool LocalQueueGrowing => DirectMedia && ReceiptNumber != 0 && PendingFrames >= 2 &&
+        BaselineReceiptTime is { } baseline &&
+        ((PendingFrames >= 3 && OldestPendingAge?.TotalMilliseconds >= baseline.TotalMilliseconds + 16) ||
+         (LatestReceiptTime?.TotalMilliseconds >= baseline.TotalMilliseconds + 18 &&
+          ReceiptTime?.TotalMilliseconds >= baseline.TotalMilliseconds + 8));
 }
 
 /// <summary>Adjusts encoding targets from delivery pressure without counting stationary content as low bandwidth.</summary>
@@ -56,6 +64,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
     public double BitrateMbps { get; private set; } = internet ? InternetStartupMbps : profile.Bitrate / 1_000_000;
     private long windowBytes, windowWireBytes;
     private int scrollPictures, fastReceipts;
+    private int localPressure, localRecovery;
     private double windowSeconds, fullSizeMbps, overheadMbps;
     private bool onBackup, wasDirect;
     private double returnMbps;
@@ -85,6 +94,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             if (delivery.Codec is not (FrameCodec.H264 or FrameCodec.Hevc420)) ReducedResolution = false;
             previousCodec = delivery.Codec;
             clearReceipts = 0;
+            localPressure = localRecovery = 0;
             flushRemaining = risingDelay = backoffPictures = stalledPictures = 0;
             recentOutage = 0;
             inOutage = clusteredOutage = cautiousIncrease = recoveringHighRate = false;
@@ -468,10 +478,28 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             windowBytes = 0;
             return;
         }
+        bool wifi = delivery.DirectMedia && delivery.Codec == FrameCodec.Hevc420 && fpsLimit > 60;
+        bool growing = wifi && delivery.LocalQueueGrowing;
+        if (wifi && newReceipt && delivery.ReceiptNumber != 0 && !delivery.SharedPause &&
+            delivery.SendInterval.TotalMilliseconds is > 0 and <= 40 && !growing)
+            clearReceipts++;
+        // Respond while the queue is building. A stale ACK alone cannot
+        // trigger the cut. Start a fresh window so we don't charge it twice.
+        if (!growing) localPressure = 0;
+        else if (newReceipt || delivery.PendingFrames >= 4) localPressure++;
+        if (localPressure >= 3 && localRecovery != 12 && CanAdjustBitrate && BitrateMbps > MinimumBitrateMbps)
+        {
+            BitrateMbps = Math.Max(MinimumBitrateMbps, Math.Floor(BitrateMbps * .8));
+            localRecovery = 12;
+            framesMeasured = congested = blocked = clear = clearReceipts = stableWindows = 0;
+            localPressure = 0;
+            return;
+        }
         // A viewer may send its receipt only after decode. A high round trip
         // alone is not evidence that the sender cannot sustain the cadence.
         if (delivery.WaitedForRoom || write >= period || delivery.PendingFrames >= 9) blocked++;
-        if (delivery.WaitedForRoom || write >= period * 0.55 || delivery.PendingFrames >= 7 || receipt >= Math.Max(65, period * 2.6))
+        if (growing || delivery.WaitedForRoom || write >= period * 0.55 || delivery.PendingFrames >= 7 ||
+            (receipt >= Math.Max(65, period * 2.6) && (!wifi || delivery.PendingFrames >= 2)))
             congested++;
         else if (write < period * (delivery.FastFeedback ? .5 : .20) && (delivery.PendingFrames is null or <= 4)
             && receipt < Math.Max(40, period * 1.8))
@@ -480,6 +508,8 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
         if (framesMeasured < WindowSize) return;
         if (congested >= 4)
         {
+            if (wifi && (delivery.WaitedForRoom || delivery.PendingFrames >= 4 || localPressure > 0 ||
+                delivery.SharedPause || receipt >= 65)) localRecovery = 12;
             stableWindows = 0;
             bool exhausted = !CanAdjustBitrate || BitrateMbps <= MinimumBitrateMbps;
             congestedWindows = !preferMotion || (exhausted && blocked >= 4) ? congestedWindows + 1 : 0;
@@ -496,18 +526,23 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
         else
         {
             congestedWindows = 0;
-            stableWindows = clear >= 10 ? stableWindows + 1 : 0;
-            if (stableWindows >= (fastReceipts >= 8 && blocked == 0 && delivery.FastFeedback ? 2 : 3))
+            bool healthy = clear >= 10 && (!wifi || clearReceipts >= 8);
+            stableWindows = healthy ? stableWindows + 1 : 0;
+            // Idle repeats and a clump of ACKs after a blackout do not prove
+            // that Wi-Fi can carry a higher sustained rate.
+            bool cautious = wifi && localRecovery > 0;
+            if (cautious && healthy) localRecovery--;
+            if (stableWindows >= (cautious ? 4 : fastReceipts >= 8 && blocked == 0 && delivery.FastFeedback ? 2 : 3))
             {
                 if (FramesPerSecond < fpsLimit)
                     FramesPerSecond = Math.Min(fpsLimit, FramesPerSecond + 3);
                 else if (delivery.Codec != FrameCodec.Jpeg && CanAdjustBitrate)
-                    BitrateMbps = Math.Min(MaximumBitrateMbps, BitrateMbps + 3);
+                    BitrateMbps = Math.Min(MaximumBitrateMbps, BitrateMbps + (cautious ? 1 : 3));
                 else if (delivery.Codec == FrameCodec.Jpeg)
                     jpegQuality = Math.Min(jpegLimit, JpegQuality + 3);
                 stableWindows = 0;
             }
         }
-        framesMeasured = congested = blocked = clear = 0;
+        framesMeasured = congested = blocked = clear = clearReceipts = 0;
     }
 }

@@ -237,7 +237,7 @@ internal sealed class DirectVideo : IDisposable
         internal PacketPacer(int packets, int fps, bool opening = false, int wireBytes = 0, double targetMbps = 0,
             bool independent = false, bool warmingUp = false, int credit = 0, bool drainingHevc = false,
             bool returningHevc = false, bool steadyHevc = false, bool recoveredHevc = false, bool stallKey = false,
-            bool fastScroll = false, bool localVideo = false)
+            bool fastScroll = false, bool localVideo = false, bool queueGrowing = false)
         {
             const long maxSpan = 80 * TimeSpan.TicksPerMillisecond;
             int intervals = Math.Max(1, packets - 1);
@@ -245,7 +245,14 @@ internal sealed class DirectVideo : IDisposable
             // A 5 ms encode plus the normal 3.33 ms packet train already
             // fills a 120 Hz slot. Leave room for WGC and socket overhead
             // on a drained LAN. Keep full shaping for oversized changes.
-            if (localVideo && fastScroll && fps == 120 && !opening && !warmingUp && !independent &&
+            if (localVideo && queueGrowing && !opening)
+            {
+                // Keep sending, but spread the train over 60% of the slot
+                // and don't use earlier fast feedback to compress this burst.
+                span = TimeSpan.TicksPerSecond * 3 / 5 / fps;
+                fastScroll = steadyHevc = recoveredHevc = false;
+            }
+            else if (localVideo && fastScroll && fps == 120 && !opening && !warmingUp && !independent &&
                 !returningHevc && targetMbps >= VideoAdaptation.InitialBitrateMbps &&
                 wireBytes * 8.0 * fps <= targetMbps * 1_000_000)
                 span = TimeSpan.TicksPerSecond / (4 * fps);
@@ -430,6 +437,7 @@ internal sealed class DirectVideo : IDisposable
                 wireBytes: frame.WireBytes, targetMbps: targetMbps, independent: independent,
                 warmingUp: hevc && fps >= 50 && id <= fps, credit: credit,
                 drainingHevc: draining, stallKey: stallKey, localVideo: VerifiedLocal,
+                queueGrowing: hevc && fps > 60 && (pending >= 5 || previous.LocalQueueGrowing || previous.SharedPause),
                 fastScroll: fastScroll && hevc && fps == 120 && recentProgress && pending <= 2 &&
                     id > protectThrough && id > gapThrough,
                 returningHevc: hevc && returning && pending == 0, steadyHevc: timely && recentProgress,
@@ -452,12 +460,13 @@ internal sealed class DirectVideo : IDisposable
                             FitsWireBudget(through, (int)(targetMbps * 125 * 220));
                     }
                     var delay = pacer.NextDelay(elapsed, draining);
-                    // Use only the last pacing gap on a flowing route. The current
-                    // picture is sealed and the next output stays in the encoder
-                    // until the normal ACK gate opens. Keep the packet deadline.
+                    // At 4K the last packet gap is often only 80 us. On a
+                    // drained LAN try the next ready surface while sending
+                    // parity, after every data fragment is already on its way.
+                    bool parityTail = i >= parts && VerifiedLocal && fastScroll && pending <= 2;
                     if (submitScrollFrame != null && i == parts + stripes - 1 && fps == 120 &&
                         hevc && !independent && !returning && recentProgress && pending <= 5 &&
-                        delay.TotalMilliseconds >= (fastScroll ? .3 : .5) && delay.TotalMilliseconds <= 5)
+                        (parityTail || delay.TotalMilliseconds >= (fastScroll ? .3 : .5)) && delay.TotalMilliseconds <= 5)
                     {
                         var due = elapsed + delay;
                         submitScrollFrame();

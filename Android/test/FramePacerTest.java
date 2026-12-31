@@ -49,6 +49,13 @@ public final class FramePacerTest {
         if(burst.hold(19*MS,6*MS,120,FAST,2,true)!=FramePacer.BUSY)
             throw new AssertionError("Delayed an aging scroll frame");
 
+        var highBitrate=new FramePacer();
+        highBitrate.hold(20*MS,6*MS,120,FAST,0,true);
+        if(highBitrate.hold(27*MS,11*MS,120,FAST,2,true)!=FAST-7*MS ||
+           highBitrate.hold(28*MS,12*MS,120,FAST,2,true)!=FramePacer.BUSY ||
+           highBitrate.hold(36*MS,22*MS,120,FAST,3,true)!=2*FAST-16*MS)
+            throw new AssertionError("Failed to use just the imminent high-rate refresh");
+
         var mobile=new FramePacer();
         mobile.hold(8*MS,0,60,FAST,0,false);
         if(mobile.hold(38*MS,30*MS,60,FAST,0,false)!=0)throw new AssertionError("Held a late picture");

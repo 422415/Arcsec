@@ -476,8 +476,14 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
                 }
             }
             case SCROLL -> {
-                if(previous!=SCROLL)input.pointer(grant,1,u(touch.x),v(touch.y));
-                input.wheel(grant,touch.wheel(y));
+                int delta=touch.wheel(y);
+                // Keep the original pane throughout a normal swipe. If the
+                // desktop stays still, retarget once under the moving finger.
+                if(previous!=SCROLL)input.wheelAt(grant,u(touch.x),v(touch.y),delta);
+                else if(delta!=0 && !touch.retargeted && session.log.scrollStalled && inside(x,y)){
+                    touch.retargeted=true;
+                    input.wheelAt(grant,u(x),v(y),delta);
+                }else input.wheel(grant,delta);
             }
             case PAN -> transform(x,y,0);
             case PINCH -> transform(x,y,span);

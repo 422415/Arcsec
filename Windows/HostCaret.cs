@@ -26,6 +26,18 @@ internal sealed class HostCaret
 
     internal void ClearClick() => click = null;
 
+    // Sample only when wheel input coincides with very few desktop updates.
+    // Report routing clues without sending window handles, titles or text.
+    internal static byte WheelTarget()
+    {
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
+        if (!GetGUIThreadInfo(0, ref info)) return 0;
+        if (info.Capture != 0) return 3;
+        const uint GA_ROOT = 2;
+        nint root = GetAncestor(WindowFromPoint(Cursor.Position), GA_ROOT);
+        return root == 0 ? (byte)0 : root == info.Active ? (byte)1 : (byte)2;
+    }
+
     internal FramePointer? Read(Rectangle display)
     {
         var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };

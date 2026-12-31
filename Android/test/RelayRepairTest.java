@@ -625,9 +625,10 @@ public final class RelayRepairTest {
                 "000000016742c02a95a01e0089f97016a020202800001f40000ea60078e1550000000168ce3c800000016588");
             out.writeInt(0);out.writeInt(-3);out.writeInt(12);
             set(session,"sourceTiming",true);
+            set(session,"wheelTiming",true);
             out.writeInt(0xb6000000|idr.length);out.writeLong(0);
             byte[] delivery=new byte[28];delivery[8]=(byte)(128+60);delivery[27]=42;
-            out.write(delivery);out.writeByte(0);out.writeLong(0x8203010200010100L);out.write(idr);out.flush();
+            out.write(delivery);out.writeByte(0);out.writeLong(0x8203010200010100L);out.writeByte(1);out.write(idr);out.flush();
             session.read(p);
             if(p.id!=4 || p.udp)throw new AssertionError("Lost tagged repair");
             session.read(p);
@@ -700,7 +701,7 @@ public final class RelayRepairTest {
         byte[] timing=ByteBuffer.allocate(12).putShort(4,(short)1800).put(8,(byte)100).array();
         for(int offset:new int[]{0,10,190,200,480,490}){
             long now=t+offset*ms;
-            d.activity(now,offset==190 || offset==480?170:0,timing);
+            d.activity(now,offset==190 || offset==480?170:0,timing,0,0);
             d.received(now,timing,null,false);
             d.rendered(now/1000,now+ms,10*ms);
             if(offset==200 && !d.motionStats().contains("100.00 fps"))
@@ -710,6 +711,17 @@ public final class RelayRepairTest {
         if(!report.contains("gaps >=50 / >=100 ms 2 / 2, max 280.0") ||
                 !report.contains("motion gaps >=50 / >=100 ms 1 / 1, max 100.0"))
             throw new AssertionError("Late idle refresh hid a real stall: "+report);
+        for(int offset:new int[]{670,850,1030}){
+            long now=t+offset*ms;
+            d.activity(now,170,timing,offset==1030?0x8000000000000000L:0x8901010000000000L,2);
+            d.received(now,timing,null,false);
+            d.rendered(now/1000,now+ms,10*ms);
+            if(d.scrollStalled!=(offset==850))throw new AssertionError("Incorrect wheel stall state");
+        }
+        if(!d.report().contains("sustained pauses 1, longest 340 ms") ||
+                !d.report().contains("mouse captured / unknown) 0 / 2 / 0 / 0") ||
+                !d.report().contains("motion gaps >=50 / >=100 ms 3 / 3"))
+            throw new AssertionError("Scrolling without movement was counted as idle");
     }
 
     private static void activeRoute(boolean singleHole) throws Exception {

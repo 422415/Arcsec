@@ -1015,6 +1015,11 @@ using Arcsec;
         Check(Math.Abs(elapsed.TotalMilliseconds - (onLan ? 2.083 : 3.333)) < .01,
             "only shorten the healthy 4K120 packet train on verified LAN video");
     }
+    var pressuredTrain = new DirectVideo.PacketPacer(24, 120, wireBytes: 28_000, targetMbps: 36,
+        fastScroll: true, localVideo: true, queueGrowing: true);
+    elapsed = TimeSpan.Zero;
+    for (int i = 1; i < 24; ++i) elapsed += pressuredTrain.NextDelay(elapsed);
+    Check(Math.Abs(elapsed.TotalMilliseconds - 5) < .01, "a growing LAN queue overrides fast scrolling");
     foreach (var (mbps, spanMs) in new[] { (3, 80.0), (8, 42.157) })
     {
         var refresh = new DirectVideo.PacketPacer(36, 60, wireBytes: 42_157, targetMbps: mbps, independent: true);
@@ -1172,6 +1177,17 @@ var lightSwipe = steadySwipe with { PictureBytes = 1450, WireBytes = 1580, SendI
     Check(localAuto.BitrateMbps == 27, "actual LAN writer stalls still reduce quality");
     for (uint i = 61; i <= 84; i++) localAuto.Observe(wifiSwipe with { ReceiptNumber = i });
     Check(localAuto.BitrateMbps == 30, "restore local bitrate after two healthy windows");
+    var weakWifi = new VideoAdaptation(swipeProfile);
+    var queuing = wifiSwipe with { PendingFrames = 3, OldestPendingAge = TimeSpan.FromMilliseconds(24) };
+    for (uint i = 1; i <= 3; ++i) weakWifi.Observe(queuing with { ReceiptNumber = i });
+    Check(weakWifi.BitrateMbps == 28 && weakWifi.FramesPerSecond == 120, "react to queued Wi-Fi frames before an ACK freeze");
+    for (uint i = 4; i < 52; ++i)
+        weakWifi.Observe(wifiSwipe with { ReceiptNumber = i, Scrolling = false, SendInterval = TimeSpan.FromMilliseconds(183) });
+    Check(weakWifi.BitrateMbps == 28, "idle refreshes cannot rebuild the Wi-Fi budget");
+    for (uint i = 52; i < 100; ++i) weakWifi.Observe(wifiSwipe with { ReceiptNumber = i });
+    Check(weakWifi.BitrateMbps == 29, "probe cautiously after a Wi-Fi queue");
+    for (uint i = 100; i < 340; ++i) weakWifi.Observe(wifiSwipe with { ReceiptNumber = i });
+    Check(weakWifi.BitrateMbps == 36, "sustained clean delivery restores full local quality");
     var wifiInternet = new VideoAdaptation(swipeProfile, internet: true);
     for (uint i = 1; i <= 96; i++) wifiInternet.Observe(wifiSwipe with { ReceiptNumber = 1 });
     Check(wifiInternet.BitrateMbps == 3, "one fast receipt cannot establish home Wi-Fi capacity");

@@ -134,7 +134,10 @@ final class Playback {
         if(next.csd1!=null)format.setByteBuffer("csd-1",ByteBuffer.wrap(next.csd1));
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,LanSession.MAX_FRAME);
         format.setInteger(MediaFormat.KEY_PRIORITY,0);
-        if(fps>0)format.setInteger(MediaFormat.KEY_OPERATING_RATE,fps);
+        // Startup congestion can lower the first frame's cap. Reserve the
+        // negotiated rate for the decoder even while delivery ramps up.
+        int operatingRate=session.targetFps==120 && session.height120>=next.height?120:fps;
+        if(operatingRate>0)format.setInteger(MediaFormat.KEY_OPERATING_RATE,operatingRate);
         codec=session.decoderName!=null && next.hevc==session.preferHevc
                 ?MediaCodec.createByCodecName(session.decoderName):MediaCodec.createDecoderByType(mime);
         MediaCodecInfo decoder=codec.getCodecInfo();
@@ -148,7 +151,8 @@ final class Playback {
         }
         boolean lowLatency=caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency);
         if(lowLatency)format.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
-        highRateHevc=next.hevc && next.height>1080 && fps>60 && decoder.isHardwareAccelerated();
+        highRateHevc=next.hevc && next.height>1080 && operatingRate>60 && decoder.isHardwareAccelerated();
+        if(highRateHevc)format.setInteger(MediaFormat.KEY_FRAME_RATE,operatingRate);
         // Some Snapdragon codecs expose only the vendor control. Ask the
         // selected codec about the exact parameter before configuring it.
         boolean qtiLatency=false;
@@ -163,7 +167,7 @@ final class Playback {
         String type=next.hevc?"HEVC 4:2:0":"H.264";
         session.log.event(type+" "+next.width+"x"+next.height+" "+decoder.getName()+
                 (decoder.isHardwareAccelerated()?" hardware":" software")+", low latency requested="+
-                (qtiLatency?"true (QTI)":Boolean.toString(lowLatency)));
+                (qtiLatency?"true (QTI)":Boolean.toString(lowLatency))+", operating rate="+operatingRate);
         codec.configure(format,surface,null,0);
         pacer=new FramePacer();
         // PTS carries the local complete-picture receipt time in microseconds.
@@ -213,7 +217,7 @@ final class Playback {
             if(!decoding.isEmpty()){
                 // A new picture can arrive while the single decoder thread
                 // waits for output. Recheck input sooner inside an 8 ms slot.
-                int waitUs=highRateHevc && p==null ? 1000 : 2500;
+                int waitUs=highRateHevc ? 500 : 2500;
                 int index=codec.dequeueOutputBuffer(info,ready.isEmpty() || p!=null?waitUs:0);
                 if(index>=0){
                     if((info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)!=0){

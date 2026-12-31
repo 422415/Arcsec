@@ -70,8 +70,11 @@ final class FramePacer {
                 // During a small burst allow one pending high-refresh slot.
                 // Bound receipt-to-release time even when decoding ran late.
                 long wait=lastTarget+slot-now;
-                if(fps<=60 || refresh>10_000_000L || queued>2 || lastTarget>now ||
-                        age+wait>16_000_000L)return BUSY;
+                // A high-bitrate decode can already cost 14–16 ms. Keep a
+                // nearly due slot, but never reserve a second future one.
+                if(fps<=60 || refresh>10_000_000L || lastTarget>now || queued>3 ||
+                        (queued==3 && wait>1_000_000L) ||
+                        age+wait>(wait<=2_000_000L && queued==2?18_000_000L:16_000_000L))return BUSY;
                 lastTarget+=slot;
                 return wait;
             }
