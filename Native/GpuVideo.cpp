@@ -1502,7 +1502,10 @@ extern "C" __declspec(dllexport) BOOL __cdecl LanWaitForScrollFrame(void* encode
     auto* codec = static_cast<Encoder*>(encoder);
     if (codec && codec->scrollSubmitted) return TRUE;
     if (!codec || !codec->graphicsCapture || !codec->main420 || codec->preparedDesktop ||
-        codec->graphicsInputsInFlight || (fps != 60 && fps != 120)) return FALSE;
+        (fps != 60 && fps != 120)) return FALSE;
+    // A late HEVC output already owns a slot. Drain it before sleeping
+    // for another WGC callback or waiting on the managed send timer.
+    if (codec->graphicsInputsInFlight) return fps == 120;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(1000000 / fps);
     codec->graphicsCapture->WaitUntil(deadline, nullptr, [] { return false; }, false, false,
         fps == 120 ? codec->nextScrollSlot : Encoder::Clock::time_point::min());
@@ -1692,7 +1695,11 @@ extern "C" __declspec(dllexport) HRESULT __cdecl LanEncodeFrameWithBudget(
             if (codec->graphicsInputsInFlight && codec->internet) ++codec->sourceCounts.late;
             return S_FALSE;
         }
-        codec->WaitForEncoder(static_cast<DWORD>(std::min<int64_t>(left, 1000)));
+        // Near the usual 4K120 output time, a full millisecond of polling
+        // jitter can push the last datagram into the following capture slot.
+        const int pollUs = codec->main420 && codec->graphicsCapture && budgetMs == 8 &&
+            submitted && left <= 4000 ? 350 : 1000;
+        codec->WaitForEncoder(static_cast<DWORD>(std::min<int64_t>(left, pollUs)));
     }
 }
 

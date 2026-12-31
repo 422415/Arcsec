@@ -37,6 +37,7 @@ final class Playback {
     private int shown,late,renderStart;
     private volatile Exception failure;
     private MediaCodec codec;
+    private boolean highRateHevc;
     private VideoConfig config;
     private int adaptiveWidth,adaptiveHeight;
     private String description;
@@ -147,9 +148,22 @@ final class Playback {
         }
         boolean lowLatency=caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency);
         if(lowLatency)format.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
+        highRateHevc=next.hevc && next.height>1080 && fps>60 && decoder.isHardwareAccelerated();
+        // Some Snapdragon codecs expose only the vendor control. Ask the
+        // selected codec about the exact parameter before configuring it.
+        boolean qtiLatency=false;
+        if(highRateHevc && !lowLatency){
+            String key="vendor.qti-ext-dec-low-latency.enable";
+            var parameter=codec.getParameterDescriptor(key);
+            if(parameter!=null && parameter.getType()==MediaFormat.TYPE_INTEGER){
+                format.setInteger(key,1);
+                qtiLatency=true;
+            }
+        }
         String type=next.hevc?"HEVC 4:2:0":"H.264";
         session.log.event(type+" "+next.width+"x"+next.height+" "+decoder.getName()+
-                (decoder.isHardwareAccelerated()?" hardware":" software")+", low latency requested="+lowLatency);
+                (decoder.isHardwareAccelerated()?" hardware":" software")+", low latency requested="+
+                (qtiLatency?"true (QTI)":Boolean.toString(lowLatency)));
         codec.configure(format,surface,null,0);
         pacer=new FramePacer();
         // PTS carries the local complete-picture receipt time in microseconds.
@@ -197,7 +211,10 @@ final class Playback {
                 }
             }
             if(!decoding.isEmpty()){
-                int index=codec.dequeueOutputBuffer(info,ready.isEmpty() || p!=null?2500:0);
+                // A new picture can arrive while the single decoder thread
+                // waits for output. Recheck input sooner inside an 8 ms slot.
+                int waitUs=highRateHevc && p==null ? 1000 : 2500;
+                int index=codec.dequeueOutputBuffer(info,ready.isEmpty() || p!=null?waitUs:0);
                 if(index>=0){
                     if((info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)!=0){
                         codec.releaseOutputBuffer(index,false);

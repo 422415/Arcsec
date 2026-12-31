@@ -100,7 +100,7 @@ public static class Session
         bool trialShortRefresh = false, Func<FramePointer?>? readCaret = null, TcpClient? acceptedClient = null, byte[]? internetTicket = null,
         Action<int, int, int, int>? setAndroidVideo = null, int savedLanPrefix = 0,
         Func<bool>? skippedIdle = null, Func<ushort, ushort, ushort, ushort>? bindMedia = null,
-        Action? submitScrollFrame = null)
+        Action? submitScrollFrame = null, Action<bool>? setLocalVideo = null)
     {
         bool internetInvite = invitation is { IsInternet: true };
         if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
@@ -245,6 +245,7 @@ public static class Session
             var receipts = new VideoReceipts(internet, direct?.Video) {
                 Retry = retry, RequestKeyFrame = requestKeyFrame, StageLatest = stageLatest, ReadCaret = readCaret,
                 TrialShortRefresh = trialShortRefresh,
+                SetLocalVideo = internet ? setLocalVideo : null,
                 SubmitScrollFrame = submitScrollFrame,
                 SkippedIdle = skippedIdle, SourceTiming = protocol == mediaWithSource || protocol == setupWithSource
             };
@@ -316,6 +317,7 @@ public static class Session
         public bool TrialShortRefresh { get; init; }
         public Action? StageLatest { get; init; }
         public Action? SubmitScrollFrame { get; init; }
+        public Action<bool>? SetLocalVideo { get; init; }
         public Func<FramePointer?>? ReadCaret { get; init; }
         public volatile bool CaretRequested;
         private DirectVideo? suspended;
@@ -653,6 +655,10 @@ public static class Session
         // can resume UDP while it drains old TLS records in the background.
         public VideoFrame? CaptureRouteRefresh(Func<VideoFrame?> capture, double targetMbps)
         {
+            // Choose the destination's budget before encoding its first IDR,
+            // including switches which keep the existing prediction chain.
+            if ((Video ?? suspended)?.VerifiedLocal == true)
+                SetLocalVideo?.Invoke(Video is null);
             lock (sync)
             {
                 if (!CanRefresh) return null;
@@ -1338,6 +1344,7 @@ public static class Session
         // Don't queue an AVC keyframe while that selection crosses the relay.
         if (receipts.CodecChosen is { } chosen)
             await chosen.Task.WaitAsync(TimeSpan.FromSeconds(6), stop);
+        if (receipts.Video?.VerifiedLocal == true) receipts.SetLocalVideo?.Invoke(true);
         while (true)
         {
             if (receipts.Retry is { } retry) await retry.WritePendingAsync(tls, stop);
