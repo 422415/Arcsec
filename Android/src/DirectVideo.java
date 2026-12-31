@@ -829,6 +829,15 @@ final class DirectVideo implements Closeable {
                 if(sentThrough>p.received && p.nextRepair(0,sentThrough,Long.MIN_VALUE)<sentThrough)
                     repairAfter[slot]=Math.min(repairAfter[slot],p.firstFragment+6_000_000L);
             }
+            // The PC can be sending at 30 Hz on a 120 Hz session. With just
+            // the final packet absent, waiting for the next picture or a full
+            // RTT before asking adds another frame of delay. Allow two slots
+            // of quiet first. New data or parity cancels this early request.
+            boolean shortTail=offset==0 && fastRepair && hevc && moving && id==newest &&
+                    requested[slot]==0 && framePeriod>0 && framePeriod<=9_000_000L &&
+                    roundTrip>=25_000_000L && roundTrip<=90_000_000L && p!=null &&
+                    p.count<=8 && p.received==p.count-1 && !p.have.get(p.count-1);
+            if(shortTail)repairAfter[slot]=p.lastFragment+2*framePeriod;
             // Only advance the retry clock for the confirmed blocking
             // fragment. The two-request limit and global batch budget stand.
             long due=offset==0?now+headAdvance:now;
@@ -852,7 +861,7 @@ final class DirectVideo implements Closeable {
             }else{
                 long quiet=roundTrip==0?80_000_000L:Math.max(28_000_000L,Math.min(80_000_000L,roundTrip));
                 int limit=p.sentThrough(id<newest);
-                boolean paused=now-p.lastFragment>=quiet;
+                boolean paused=shortTail || now-p.lastFragment>=quiet;
                 if(paused && !fastRepair)limit=p.count;
                 int allowance=offset==0?budget:Math.min(4,budget);
                 int i=p.nextRepair(0,limit,due);

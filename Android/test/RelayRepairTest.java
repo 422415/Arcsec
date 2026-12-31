@@ -167,6 +167,28 @@ public final class RelayRepairTest {
             if(frame==null || !LanSession.independent(frame) || path.timing.frame!=9 || path.abandoned!=1)
                 throw new AssertionError("Stale reference delayed a complete HEVC restart");
             System.out.println("PASS cumulative ACK recovery and fresh HEVC restart after a stall");
+
+            // No successor arrives to reveal the missing final packet.
+            path.hevc=true;
+            set(path,"moving",true);
+            set(path,"roundTrip",0L);
+            path.feedback(120,90);
+            byte[] small=new byte[3000];
+            sendVideo(host,udp,10,small,2);
+            var missingTail=new java.util.concurrent.FutureTask<Void>(()->{
+                var reply=new DatagramPacket(new byte[41],41);
+                var message=ByteBuffer.wrap(reply.getData());
+                // The IDR jump can leave feedback for the abandoned reference.
+                do{host.receive(reply);}while(reply.getLength()!=40 || message.getInt(0)<10);
+                if(message.getInt()!=10 || message.getInt()!=2)throw new AssertionError("Expected final fragment only");
+                sendParts(host,udp,10,small,-1,2,3);
+                return null;
+            });
+            new Thread(missingTail).start();
+            frame=path.read(10,session);
+            missingTail.get();
+            if(frame==null || path.timing.requests!=1 || path.timing.assembly>=75_000_000L)
+                throw new AssertionError("Cellular tail repair waited for a full RTT");
         }
     }
 

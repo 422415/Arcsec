@@ -183,7 +183,10 @@ public final class DesktopControlsTest {
             session.followCaret=false;
             session.receipt(4);
             var b=ByteBuffer.wrap(out.toByteArray());
-            for(int mode:new int[]{1,0})check(b.getLong()==0 && b.get()==41 && b.getInt()==(mode<<16));
+            check(b.getLong()==0 && b.get()==41 && b.getInt()==(1<<16));
+            // The first displayed picture is acknowledged even when it is #2.
+            check(b.getLong()==0 && b.get()==14 && b.getInt()==2);
+            check(b.getLong()==0 && b.get()==41 && b.getInt()==0);
             check(!b.hasRemaining());
         }
     }
