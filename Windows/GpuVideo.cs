@@ -255,10 +255,17 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
 
     public bool WaitForSource()
     {
+        // A repeat can consume a whole 30/60 fps timer slot. Once the
+        // last real picture is old enough, let WGC wake the next swipe
+        // immediately. A successful submission goes back on the cap timer.
+        int rate = FrameRate();
+        bool resumeSwipe = SkippedIdle && input?.Scrolling == true &&
+            (rate == encoderRate || (internet && encoderRate == 120 && profile.Height == 2160 &&
+                rate is 30 or 60 && Stopwatch.GetElapsedTime(lastGpu).TotalMilliseconds >= 1000.0 / rate));
         // Wake on the first real change, even before the first wheel event
         // or after the app continues scrolling past the input tail.
         if (android && useMain420 && encoder != 0 && sentGpuFrame && encoderRate is 60 or 120 &&
-            FrameRate() == encoderRate && (HighRateCapture || (SkippedIdle && input?.Scrolling == true)))
+            (HighRateCapture || resumeSwipe))
         {
             stop.ThrowIfCancellationRequested();
             return NativeVideo.LanWaitForScrollFrame(encoder, encoderRate) != 0;

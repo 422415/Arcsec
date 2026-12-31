@@ -767,6 +767,22 @@ public final class RelayRepairTest {
         for(int i=1;i<=2;i++)d.activity(t+(1240+180*i)*ms,170,timing,0x8900000000000000L,1);
         d.activity(t+2200*ms,170,timing,0,0);
         if(d.scrollStalled)throw new AssertionError("An idle page kept scroll recovery active");
+
+        var swipe=new Diagnostics();
+        long wheel=0x8103010000000000L;
+        swipe.source(wheel,timing,0);
+        for(int fps:new int[]{30,60,120}){
+            byte[] header=ByteBuffer.allocate(12).putShort(4,(short)(10000/fps)).put(8,(byte)fps).array();
+            swipe.source(wheel,header,3800);
+        }
+        swipe.activity(t+2400*ms,150,timing,wheel,1);
+        swipe.source(wheel,timing,100);
+        swipe.activity(t+2580*ms,0,timing,Long.MIN_VALUE,0);
+        swipe.source(Long.MIN_VALUE,timing,100);
+        String swipes=swipe.report();
+        if(!swipes.contains("30 / 60 / 120 fps cap 0.03 / 0.02 / 0.01") ||
+            !swipes.contains("wheel input / tail only 1 / 1 · 1 included"))
+            throw new AssertionError("Scroll gaps and active caps were mixed: "+swipes);
     }
 
     private static void activeRoute(boolean singleHole) throws Exception {

@@ -29,6 +29,8 @@ final class Diagnostics {
     private double swipeMs;
     private long swipeBytes, movingPictures;
     private double movingMs, targetMegabits;
+    private double active30Ms,active60Ms,active120Ms;
+    private int wheelGaps,tailGaps,repeatGaps;
     private boolean scrolling;
     private int quietWheelMs,longestQuietWheelMs,quietWheelRuns,quietWheelEvents,quietSurfaces;
     private final int[] wheelTargets=new int[4];
@@ -412,6 +414,11 @@ final class Diagnostics {
                 swipeBytes+=bytes;
                 movingPictures++;
                 targetMegabits+=mbps(timing)*interval/1000;
+                switch(timing[8]&127){
+                    case 30 -> active30Ms+=interval;
+                    case 60 -> active60Ms+=interval;
+                    case 120 -> active120Ms+=interval;
+                }
             }
         }
         scrolling=counts<0;
@@ -428,6 +435,13 @@ final class Diagnostics {
         // A sparse desktop can also mean an app isn't responding to wheel
         // input. Count only actual wheel events, never the 300 ms tail.
         int wheel=(int)(counts>>>56)&127, surfaces=(int)(counts>>>48)&255;
+        // The 300 ms scroll tail can contain a completely stationary page.
+        // Attribute long gaps using the host clock, before any network delay.
+        if(scrolling && counts<0 && ms(timing,4)>=100){
+            if(wheel>0)wheelGaps++;
+            else tailGaps++;
+            if(skippedMs>=75)repeatGaps++;
+        }
         // A pointer update or a brief finger lift between swipes can produce
         // one fresh picture even while the page is still stuck. Require a
         // short run of fresh pictures, or a real break in wheel input.
@@ -640,6 +654,12 @@ final class Diagnostics {
         if(movingPictures>0)out.append(String.format(Locale.US,
             "Active scroll video (%.2f s) · payload / target %.2f / %.2f Mb/s · %.1f kB per picture\n",
             movingMs/1000,swipeBytes*.008/movingMs,targetMegabits*1000/movingMs,swipeBytes*.001/movingPictures));
+        if(active120Ms+active60Ms+active30Ms>0)out.append(String.format(Locale.US,
+            "Active scroll seconds at 30 / 60 / 120 fps cap %.2f / %.2f / %.2f\n",
+            active30Ms/1000,active60Ms/1000,active120Ms/1000));
+        if(swipeMs>0)out.append(String.format(Locale.US,
+            "Host scroll gaps >=100 ms with wheel input / tail only %d / %d · %d included >=75 ms of suppressed repeats\n",
+            wheelGaps,tailGaps,repeatGaps));
         if(quietWheelEvents>0)out.append(String.format(Locale.US,
             "Wheel input with few desktop updates (including page edges) · %d events, %d Windows surfaces, sustained pauses %d, longest %d ms\n"+
             "Wheel target samples (foreground / other window / mouse captured / unknown) %d / %d / %d / %d\n",

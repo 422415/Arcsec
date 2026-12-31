@@ -1341,7 +1341,7 @@ public static class Session
         Func<CancellationToken, ValueTask<bool>>? waitForSource, Func<bool>? confirmUnchanged, Func<Task<ReadOnlyMemory<byte>>>? stillText, CancellationToken stop)
     {
         var header = new byte[HeaderSize + PointerSize + PointerSize + 12 + 8 + 8 + 1 + 8 + 1];
-        long previousSend = 0;
+        long previousSend = 0, lastSkipped = 0;
         double suppressedMs = 0;
         VideoDelivery previous = default;
         static ushort Tenths(TimeSpan duration) => (ushort)Math.Clamp(duration.Ticks / 1000, 0, ushort.MaxValue);
@@ -1470,7 +1470,12 @@ public static class Session
                 {
                     // Account only for capture slots deliberately skipped. A
                     // slow write, missing ACK or encoder wait earns no credit.
-                    suppressedMs = Math.Min(180, suppressedMs + 1000.0 / rate);
+                    // WGC can wake several times inside a capped send slot.
+                    double slotMs = 1000.0 / rate;
+                    if (lastSkipped != 0)
+                        slotMs = Math.Min(slotMs, Stopwatch.GetElapsedTime(lastSkipped, beforeRoom).TotalMilliseconds);
+                    suppressedMs = Math.Min(180, suppressedMs + slotMs);
+                    lastSkipped = beforeRoom;
                     receipts.SuppressedRepeat();
                 }
                 continue;
@@ -1576,6 +1581,7 @@ public static class Session
                 }
             }
             suppressedMs = 0;
+            lastSkipped = 0;
             receipts.RoomTime = receipts.SwitchTime = TimeSpan.Zero;
             bool stallKey = independent && encoded.Codec == FrameCodec.Hevc420 &&
                 receipts.LastRoomExit == VideoReceipts.RoomExit.StallProbe;
