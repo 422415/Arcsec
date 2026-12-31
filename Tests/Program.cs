@@ -1550,14 +1550,23 @@ Console.WriteLine("PASS 60 fps AVC and HEVC 4:2:0 distinguish slow feedback from
     saved.EnableParity();
     saved.EnablePathTiming();
     saved.RequestRepair(0);
+    // Decoder replacement can discard the first picture before either TCP
+    // keyframe has a playback receipt. Their bytes exceed the fallback budget.
+    saved.Sending(Stopwatch.GetTimestamp(), FrameCodec.H264);
+    saved.RecordSize(89482);
     saved.Sending(Stopwatch.GetTimestamp(), FrameCodec.Hevc420);
+    saved.RecordSize(91315);
     Check(!await saved.WaitForRoomAsync(tls, 120, 36, null, default) &&
         !saved.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).RelayFallback, "local TCP plays while UDP is checked");
     using var path = new DirectVideo(new UdpClient(), RandomNumberGenerator.GetBytes(32));
     saved.Attach(path);
-    saved.RequestUdp(1);
-    Check(await saved.WaitForRoomAsync(tls, 120, 36, null, default) && path.PathTiming &&
+    var blocked = saved.WaitForRoomAsync(tls, 120, 36, null, default).AsTask();
+    Check(!blocked.IsCompleted, "unacknowledged startup keyframes fill the TCP byte budget");
+    saved.RequestUdp(2);
+    Check(await blocked && path.PathTiming &&
         path.ForwardErrorCorrection && saved.RelayRepairEnabled, "a saved Android LAN session can switch to protected UDP");
+    Check(saved.Snapshot(FrameCodec.Hevc420, TimeSpan.Zero).PendingFrames == 0,
+        "the confirmed TCP prefix must not block picture three on either route");
 
     var offer = new byte[12];
     IPAddress.Loopback.GetAddressBytes().CopyTo(offer, 0);
