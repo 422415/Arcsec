@@ -91,9 +91,15 @@ internal static class PairedDeviceTests
             var ticket = RandomNumberGenerator.GetBytes(48);
             await phone.ConnectAsync((IPEndPoint)lan.LocalEndpoint, timeout.Token);
             using var accepted = await lan.AcceptTcpClientAsync(timeout.Token);
+            bool limits = false, hevc = false;
             var serve = Session.ShareAsync(lan, local, null, (_, _) => Task.FromResult(true),
-                () => new VideoFrame(FrameCodec.Jpeg, pixels), timeout.Token,
-                device: new DeviceAccess(host, rememberedViewer), acceptedClient: accepted, internetTicket: ticket);
+                () => {
+                    Ensure(limits && hevc, "Captured a default picture before the saved phone chose its codec.");
+                    return new VideoFrame(FrameCodec.Hevc420, pixels);
+                }, timeout.Token,
+                device: new DeviceAccess(host, rememberedViewer), acceptedClient: accepted, internetTicket: ticket,
+                setAndroidVideo: (h60, h120, _, _) => limits = h60 == 2160 && h120 == 2160,
+                setHevc420: enabled => hevc = enabled);
             using (var tls = new SslStream(phone.GetStream(), false, (_, cert, _, _) =>
                 cert?.GetCertHash(HashAlgorithmName.SHA256).SequenceEqual(hostPin) == true))
             {
@@ -105,6 +111,13 @@ internal static class PairedDeviceTests
                 var setup = new byte[49];
                 await tls.ReadExactlyAsync(setup, timeout.Token);
                 Ensure(setup[0] == 1 && setup.AsSpan(1).SequenceEqual(ticket), "Incorrect saved route response.");
+                // Leave enough time for a default 60 Hz capture to race the selection.
+                await Task.Delay(60, timeout.Token);
+                var selection = new byte[2 * RemoteInput.WireSize];
+                new RemoteInput(InputKind.AndroidVideo, 2160, 2160).Write(selection, 0);
+                new RemoteInput(InputKind.AcceptHevc420).Write(selection.AsSpan(RemoteInput.WireSize), 0);
+                await tls.WriteAsync(selection, timeout.Token);
+                await tls.ReadExactlyAsync(new byte[12 + pixels.Length], timeout.Token);
             }
             await ObserveEnd(serve);
         }

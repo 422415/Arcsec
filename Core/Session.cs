@@ -233,7 +233,8 @@ public static class Session
             if (!accepted)
                 return;
             var protocol = tls.NegotiatedApplicationProtocol;
-            if (internetTicket is not null && (protocol == setupProtocol || protocol == setupWithSource || protocol == setupWithWheel))
+            bool savedPhone = protocol == setupProtocol || protocol == setupWithSource || protocol == setupWithWheel;
+            if (internetTicket is not null && savedPhone)
                 await tls.WriteAsync(internetTicket, stop);
             int viewerDrawsPointer = 0;
             bool mediaProtocolEnabled = directVideo && (protocol == mediaProtocol || protocol == mediaWithSource || protocol == mediaWithWheel);
@@ -245,7 +246,7 @@ public static class Session
             using var retry = !internet && invitation is null && setAndroidVideo is not null
                 ? new DirectRetry((bound.Address, peer))
                 : directVideo && direct is null ? new DirectRetry(detailed: mediaProtocolEnabled) : null;
-            var receipts = new VideoReceipts(internet, direct?.Video) {
+            var receipts = new VideoReceipts(internet, direct?.Video, savedPhone && setAndroidVideo is not null) {
                 Retry = retry, RequestKeyFrame = requestKeyFrame, StageLatest = stageLatest, ReadCaret = readCaret,
                 TrialShortRefresh = trialShortRefresh,
                 SetLocalVideo = internet ? setLocalVideo : null,
@@ -314,7 +315,7 @@ public static class Session
         return oldestMs >= horizon || outstandingBytes >= (direct ? bytes : Math.Min(36_000, bytes));
     }
 
-    internal sealed class VideoReceipts(bool internet, DirectVideo? video)
+    internal sealed class VideoReceipts(bool internet, DirectVideo? video, bool savedPhone = false)
     {
         public DirectVideo? Video { get; private set; } = video;
         public DirectRetry? Retry { get; init; }
@@ -651,6 +652,10 @@ public static class Session
                 if (suspended is null || resumeAt != 0 || relayPicture > sent || relayPicture < firstRelay) return;
                 resumeAt = relayPicture;
                 WakeSender(RoomExit.Route);
+                // The initial LAN switch names the last fully read TCP picture.
+                // Older phones can replace the decoder before its first receipt.
+                // Count transport progress only, never a display or input grant.
+                if (!internet && firstRelay == 1) Received(relayPicture, direct: true);
             }
         }
 
@@ -790,7 +795,7 @@ public static class Session
                 return tick != 0 && Stopwatch.GetElapsedTime(tick).TotalMilliseconds <= 60;
             }
         }
-        public readonly TaskCompletionSource? CodecChosen = internet
+        public readonly TaskCompletionSource? CodecChosen = internet || savedPhone
             ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
 
         public void ChooseCodec()
@@ -1346,8 +1351,8 @@ public static class Session
         Task<ReadOnlyMemory<byte>>? refinement = null;
         uint refinementFor = 0;
         double deadline = 0;
-        // LNI1 viewers choose AVC or HEVC immediately after approval.
-        // Don't queue an AVC keyframe while that selection crosses the relay.
+        // Internet viewers and negotiated saved phones choose a codec before
+        // reading video. Legacy LAN viewers can wait for the first picture.
         if (receipts.CodecChosen is { } chosen)
             await chosen.Task.WaitAsync(TimeSpan.FromSeconds(6), stop);
         if (receipts.Video?.VerifiedLocal == true) receipts.SetLocalVideo?.Invoke(true);

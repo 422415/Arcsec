@@ -183,6 +183,19 @@ public final class RelayRepairTest {
             var sent=ByteBuffer.wrap(controls.toByteArray());
             if(sent.get(8)!=43 || sent.getInt(9)!=(720<<16) || sent.get(21)!=42)
                 throw new AssertionError("Missing local resolution request before decoder limits");
+            controls.reset();
+            local.tryLanVideo=true;
+            var frames=ByteBuffer.allocate(26).putInt(0x80000001).putLong(0).put((byte)1)
+                    .putInt(0x01000001).putLong(0).put((byte)2);
+            set(local,"in",new DataInputStream(new ByteArrayInputStream(frames.array())));
+            var picture=new LanSession.Picture();
+            local.read(picture); // Retire the AVC decoder without an output.
+            set(local,"checking",new java.util.concurrent.CompletableFuture<Boolean>());
+            local.read(picture);
+            local.receipt(picture.id);
+            var acks=ByteBuffer.wrap(controls.toByteArray());
+            if(acks.remaining()!=26 || acks.get(8)!=30 || acks.getInt(9)!=2 || acks.get(21)!=14 || acks.getInt(22)!=2)
+                throw new AssertionError("Missing LAN arrival or first playback receipt for picture two");
         }
         try(var session=new LanSession()){
             session.tryDirectVideo=session.preferHevc=true;

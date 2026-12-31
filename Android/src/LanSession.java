@@ -866,7 +866,9 @@ final class LanSession implements Closeable {
             if(timing)path.feedback(picture.fps,picture.timing[11]&255);
             path.arrived(number,extended && log.sharedPause(picture.arrived,path.timing));
         }
-        else if(tryDirectVideo || (tryLanVideo && path!=null)){
+        else if(tryDirectVideo || (tryLanVideo && (checking!=null || path!=null))){
+            // The PC can attach UDP before we read its verdict. Credit the
+            // TCP pictures between the offer and verdict even during decoder setup.
             // Keep the ordered TLS receipt. During replay the signed boundary
             // also lets an in-order original free space via the UDP uplink.
             if(onRelay && path!=null){
@@ -993,7 +995,8 @@ final class LanSession implements Closeable {
         // On a still desktop the host can send just one picture every 180 ms.
         // Confirm those promptly so one delayed idle frame cannot expire input.
         long now=System.nanoTime();
-        if (id==1 || id%3==0 || (lastReceipt!=0 && now-lastReceipt>=100_000_000L)){
+        // A codec switch can retire picture one before it produces output.
+        if (lastReceipt==0 || id%3==0 || now-lastReceipt>=100_000_000L){
             if(direct!=null)echoReceipt(id);
             send(RECEIVED,id);
             lastReceipt=now;

@@ -414,7 +414,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     public VideoFrame? Capture()
     {
         SkippedIdle = false;
-        // On a LAN the first capture can precede the viewer's codec selection.
+        // A LAN viewer without negotiated setup can select a codec after capture starts.
         // Switch sources only on the capture thread, never on the input reader.
         if (!android && Volatile.Read(ref pendingAndroid) is { } phone)
         {
