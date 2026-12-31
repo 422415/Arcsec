@@ -97,6 +97,17 @@ struct TemporaryDisplay {
             current.LowPart == luid.LowPart && current.HighPart == luid.HighPart;
     }
 
+    LONG RestoreOriginal(UINT32 action) {
+        LONG rc = original.Set(action);
+        // Windows can keep a disconnected monitor's desktop alive with a
+        // timing it rejects on replay. Keep that same single output path
+        // and let Windows resolve its mode, both at validation and restore.
+        if (rc == ERROR_BAD_CONFIGURATION && original.paths.size() == 1 &&
+            (original.paths.front().targetInfo.statusFlags & DISPLAYCONFIG_TARGET_FORCED_AVAILABILITY_SYSTEM))
+            return original.Set(action | SDC_ALLOW_CHANGES);
+        return rc;
+    }
+
     LONG Select(const DisplayLayout& attached, DISPLAYCONFIG_PATH_INFO path) {
         const UINT s = path.sourceInfo.modeInfoIdx, t = path.targetInfo.modeInfoIdx;
         if (s >= attached.modes.size() || t >= attached.modes.size()) return ERROR_INVALID_DATA;
@@ -153,7 +164,7 @@ struct TemporaryDisplay {
         if (rc) return rc;
         for (const auto& p : original.paths)
             if (DisplayLayout::Parsec(p)) return ERROR_BUSY;
-        if (!original.paths.empty() && (rc = original.Set(SDC_VALIDATE))) return rc;
+        if (!original.paths.empty() && (rc = RestoreOriginal(SDC_VALIDATE))) return rc;
         adapter = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (adapter == INVALID_HANDLE_VALUE) return GetLastError();
@@ -187,7 +198,7 @@ struct TemporaryDisplay {
         LONG rc = ERROR_SUCCESS;
         // Leave a layout chosen by the local user alone. A departed virtual
         // monitor also invalidates snapshots that included it, so save before Add.
-        if (switched && !original.paths.empty() && SoleTarget()) rc = original.Set(SDC_APPLY);
+        if (switched && !original.paths.empty() && SoleTarget()) rc = RestoreOriginal(SDC_APPLY);
         if (refresh.joinable()) {
             refresh.request_stop();
             refresh.join();
