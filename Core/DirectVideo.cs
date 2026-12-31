@@ -237,7 +237,7 @@ internal sealed class DirectVideo : IDisposable
         internal PacketPacer(int packets, int fps, bool opening = false, int wireBytes = 0, double targetMbps = 0,
             bool independent = false, bool warmingUp = false, int credit = 0, bool drainingHevc = false,
             bool returningHevc = false, bool steadyHevc = false, bool recoveredHevc = false, bool stallKey = false,
-            bool fastScroll = false, bool localVideo = false, bool queueGrowing = false)
+            bool fastScroll = false, bool localVideo = false, bool queueGrowing = false, bool slowSource = false)
         {
             const long maxSpan = 80 * TimeSpan.TicksPerMillisecond;
             int intervals = Math.Max(1, packets - 1);
@@ -306,7 +306,9 @@ internal sealed class DirectVideo : IDisposable
                     // During a rate increase, successive motion pictures can
                     // exhaust savings even while the receiver keeps up. Leave
                     // a third of the period for capture and encode when possible.
-                    if (steadyMotion && wireTime <= 3 * period)
+                    // At 30 source updates/s a funded picture can occupy four
+                    // 120 Hz slots. Leave time to encode the next WGC update.
+                    if (steadyMotion && wireTime <= (slowSource ? 4 : 3) * period)
                         shaped = Math.Min(shaped, Math.Max(period * 2 / 3, wireTime * 2 / 5));
                     // The first picture after a drained stall can be a large
                     // motion delta or an IDR. Keep it spread across at least
@@ -441,6 +443,8 @@ internal sealed class DirectVideo : IDisposable
                 fastScroll: fastScroll && hevc && fps == 120 && recentProgress && pending <= 2 &&
                     id > protectThrough && id > gapThrough,
                 returningHevc: hevc && returning && pending == 0, steadyHevc: timely && recentProgress,
+                slowSource: fps == 120 && previous.WindowsSurfaces == 1 && previous.TimelyMobileFeedback &&
+                    previous.SendInterval.TotalMilliseconds is >= 25 and <= 50 && previous.Scrolling,
                 recoveredHevc: hevc && afterStall && recentProgress &&
                     (pending == 0 || (targetMbps >= 2 && pending <= 2)));
             var spinLimit = TimeSpan.FromMicroseconds(260);

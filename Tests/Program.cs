@@ -1182,6 +1182,31 @@ Check(scroll120.BitrateMbps == 5 && scroll120.FramesPerSecond == 120, "clean 33 
     }
     Check(cellular.BitrateMbps == 8 && cellular.FramesPerSecond == 120,
         "a 30 Hz source filling 120 fps picture budgets earns measured cellular quality increases");
+
+    var slowDesktop = new VideoAdaptation(swipeProfile, internet: true);
+    var phone = feed with { WindowsSurfaces = 1 };
+    for (uint i = 1; i <= 24; i++)
+    {
+        int bytes = (int)(slowDesktop.EncoderMbps(false) * 1_000_000 / (120 * 8));
+        slowDesktop.Observe(phone with { ReceiptNumber = i, PictureBytes = bytes, WireBytes = bytes + bytes / 9,
+            Scrolling = i % 4 != 0 });
+    }
+    Check(slowDesktop.BitrateMbps == 4 && slowDesktop.EncoderMbps(false) == 12 && slowDesktop.FramesPerSecond == 120,
+        "spend more of the 4 Mbps budget on a real 30 Hz WGC source without raising the wire target or lowering the cap");
+    for (uint i = 25; i <= 26; i++)
+    {
+        Check(slowDesktop.EncoderMbps(true) == 16, "refine a stopped swipe within the existing idle refreshes");
+        slowDesktop.Observe(phone with { ReceiptNumber = i, WindowsSurfaces = 0, Scrolling = false,
+            SendInterval = TimeSpan.FromMilliseconds(183) });
+    }
+    Check(slowDesktop.EncoderMbps(true) == 4, "idle traffic does not extend the detail budget");
+    for (uint i = 27; i <= 48; i++) slowDesktop.Observe(phone with { ReceiptNumber = i });
+    Check(slowDesktop.EncoderMbps(false) > slowDesktop.BitrateMbps, "recover the slow source allowance after idle");
+    for (uint i = 49; i <= 50; i++)
+        slowDesktop.Observe(phone with { ReceiptNumber = i, SendInterval = TimeSpan.FromMilliseconds(8) });
+    Check(slowDesktop.EncoderMbps(false) == slowDesktop.BitrateMbps, "release extra bytes promptly when the desktop wakes");
+    slowDesktop.Observe(phone with { ReceiptNumber = 51, WaitedForRoom = true });
+    Check(slowDesktop.EncoderMbps(true) == slowDesktop.BitrateMbps, "a blocked sender cancels refinement");
 }
 var recoveringSwipe = new VideoAdaptation(swipeProfile, internet: true);
 recoveringSwipe.EncoderStarted(1.75, true);
@@ -1343,6 +1368,8 @@ Check(hevcTrial.BitrateMbps == 4, "clear HEVC motion earns a gradual increase");
     double openingMs = SpanMs(new(35, 60, opening: true, wireBytes: 41_800, targetMbps: 3,
         independent: true, warmingUp: true), 35);
     Check(openingMs is > 33 and < 34, "spread the first HEVC picture across two periods");
+    Check(SpanMs(new(20, 120, wireBytes: 23_000, targetMbps: 6, steadyHevc: true, slowSource: true), 20) is > 12 and < 13,
+        "leave capture time after a funded 30 Hz picture on a clear cellular route");
     Check(SpanMs(new(23, 60, wireBytes: 27_000, targetMbps: 3.25, independent: true, stallKey: true), 23)
             is > 44 and < 45 &&
         SpanMs(new(23, 60, wireBytes: 27_000, targetMbps: 3.25, independent: true), 23) > 66 &&

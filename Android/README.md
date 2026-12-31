@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.73.0 viewer with the Windows 0.82.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.74.0 viewer with the Windows 0.83.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.73.0 over versions 0.1.1 through 0.72.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.74.0 over versions 0.1.1 through 0.73.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -35,7 +35,9 @@ For a **one-time view**, choose **Invite over Internet** on Windows and confirm 
 
 Under **Settings → Display**, **Prefer 120 Hz** requests a compatible 120 Hz display mode during both LAN and Internet sessions. It can use more battery. Android chooses the active refresh rate. Tap **Show stats** to check the rate reported during playback.
 
-A sleeping monitor can slow desktop updates even with 4K at 120 fps selected. Check **Windows surfaces** in the connection details to see how many updates Windows supplied while scrolling. On a healthy direct cellular connection, automatic quality can now raise the HEVC target from 3 toward 8 Mb/s during slower 4K120 scrolling. The actual data rate depends on how often the desktop changes.
+A sleeping monitor can slow desktop updates even with 4K at 120 fps selected. On a healthy direct cellular connection, automatic quality can give each new HEVC picture more bits when Windows updates slowly, raise the network target from 3 toward 8 Mb/s, and refine the image on up to two regular refreshes after scrolling stops. This can use more mobile data. The adjustment leaves the monitor and desktop settings alone.
+
+In connection details, **Windows surfaces** shows how often Windows supplied an update during scrolling. **Active scroll video** compares the actual video payload with the target and shows the average compressed picture size. It counts intervals of up to 65 ms with fresh Windows updates.
 
 iroh handles discovery and transport. The PC publishes its relay location. Relays can see network addresses, timing and traffic volume. The phone and PC verify each other’s saved certificates over TLS 1.3. Keep setup codes private. Streaming can use several gigabytes of mobile data per hour.
 
