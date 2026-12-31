@@ -1555,16 +1555,20 @@ public static class Session
             {
                 if (encoded.Scroll || !encoded.MixedText.IsEmpty || encoded.Codec == FrameCodec.Hevc444)
                     throw new InvalidDataException("Unexpected desktop-only format on the phone stream.");
+                bool scrolling = (encoded.SourceCounts >> 63) != 0 && now - beforeRoom < interval / 2;
+                // A desktop painting every 31 ms is still in motion. Keep
+                // the pacer's delivery history across those slots, without
+                // granting extra byte credit for the missing refreshes.
+                bool slowScroll = scrolling && rate == 120 && !resuming && previous.Scrolling &&
+                    previous.TimelyMobileFeedback && sendInterval.TotalMilliseconds <= 50;
                 paced = await udp.SendAsync(header.AsMemory(0, headerLength), data, rate, write.Token, waitForFrame,
                     pending, encoded.TargetMbps, independent, hevc: encoded.Codec == FrameCodec.Hevc420,
                     recentProgress: receipts.RecentProgress, returning: resuming, stallKey: stallKey,
-                    fastScroll: (encoded.SourceCounts >> 63) != 0 && previous.FastFeedback && !resuming &&
-                        now - beforeRoom < interval / 2 && sendInterval.TotalMilliseconds <= 50,
-                    submitScrollFrame: (encoded.SourceCounts >> 63) != 0 && now - beforeRoom < interval / 2
-                        ? receipts.SubmitScrollFrame : null,
+                    fastScroll: scrolling && previous.FastFeedback && !resuming && sendInterval.TotalMilliseconds <= 50,
+                    submitScrollFrame: scrolling ? receipts.SubmitScrollFrame : null,
                     afterStall: !resuming && now - beforeRoom >= interval / 2 && sendInterval.TotalMilliseconds >= 50,
-                    previous: now - beforeRoom >= interval / 2 || sendInterval.TotalMilliseconds > 2500.0 / rate
-                        ? default : previous);
+                    previous: slowScroll || (now - beforeRoom < interval / 2 && sendInterval.TotalMilliseconds <= 2500.0 / rate)
+                        ? previous : default);
                 if (returnMarker is not null)
                 {
                     await receipts.AcquireWriterAsync(write.Token);
@@ -1600,7 +1604,7 @@ public static class Session
             {
                 previous = receipts.Snapshot(encoded.Codec, Stopwatch.GetElapsedTime(began))
                     with { PacingTime = paced, PictureBytes = encoded.Data.Length, SendInterval = sendInterval,
-                           WaitedForRoom = now - beforeRoom >= interval / 2 };
+                           WaitedForRoom = now - beforeRoom >= interval / 2, Scrolling = (encoded.SourceCounts >> 63) != 0 };
                 videoDelivery?.Invoke(previous);
             }
             // A queued tail can sit until the next send. Check once during

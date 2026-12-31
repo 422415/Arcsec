@@ -524,8 +524,9 @@ internal sealed class DirectVideo : IDisposable
         {
             // A missing small reference can block the queue before loss feedback.
             // Spend only saturated credit here, leaving one packet for a backlog.
-            bool spare = hevc && small && fps >= 50 && targetMbps is >= 1 and <= 2 &&
-                pending >= 2 && parityCredit == 2 * Packet;
+            bool spare = hevc && small && parityCredit == 2 * Packet &&
+                ((fps >= 50 && targetMbps is >= 1 and <= 2 && pending >= 2) ||
+                 (!VerifiedLocal && fps == 120 && targetMbps is > 2 and <= VideoAdaptation.MobileScrollMbps && pending is >= 1 and <= 4));
             if (!medium && !spare && !(prioritize && small) && !Protect(id, parts, pending)) return 0;
             // Borrow at most one packet when the queue suddenly fills.
             // Pay it back before spending on less urgent pictures.

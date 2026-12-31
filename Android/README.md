@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.72.0 viewer with the Windows 0.81.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.73.0 viewer with the Windows 0.82.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.72.0 over versions 0.1.1 through 0.71.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.73.0 over versions 0.1.1 through 0.72.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -34,6 +34,8 @@ For a **saved PC**, install both updates and enable Internet once on Windows. Ch
 For a **one-time view**, choose **Invite over Internet** on Windows and confirm the selected display. Send the invitation privately. Anyone with it can use **Internet invitation** on Android within 15 minutes for one view-only session. This does not save a PC.
 
 Under **Settings → Display**, **Prefer 120 Hz** requests a compatible 120 Hz display mode during both LAN and Internet sessions. It can use more battery. Android chooses the active refresh rate. Tap **Show stats** to check the rate reported during playback.
+
+A sleeping monitor can slow desktop updates even with 4K at 120 fps selected. Check **Windows surfaces** in the connection details to see how many updates Windows supplied while scrolling. On a healthy direct cellular connection, automatic quality can now raise the HEVC target from 3 toward 8 Mb/s during slower 4K120 scrolling. The actual data rate depends on how often the desktop changes.
 
 iroh handles discovery and transport. The PC publishes its relay location. Relays can see network addresses, timing and traffic volume. The phone and PC verify each other’s saved certificates over TLS 1.3. Keep setup codes private. Streaming can use several gigabytes of mobile data per hour.
 

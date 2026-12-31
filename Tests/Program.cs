@@ -192,6 +192,11 @@ using Arcsec;
           media.ParityStripes(208, 3, 2800, 60, 1.25, 3, false, hevc: true) == 0 &&
           media.ParityStripes(209, 3, 2800, 60, 1.25, 4, false, hevc: true) == 1,
         "spare low-rate HEVC parity protects a small reference and keeps a packet for rising backlog");
+    int mobileParity = 0;
+    for (uint id = 210; id < 242; id++)
+        mobileParity += media.ParityStripes(id, 3, 3000, 120, 3, 2, false, hevc: true);
+    Check(mobileParity > 0 && mobileParity * 1200 <= 32 * 3000 / 16 + 1200,
+        "spare parity covers three-packet cellular references within the existing byte budget");
     media.ForwardErrorCorrection = false;
     Check(!media.Protect(3, 40) && !media.Protect(61, 4, 6), "parity remains opt-in");
     Console.WriteLine("PASS authenticated UDP parity with adjacent losses");
@@ -1163,6 +1168,21 @@ for (uint i = 1; i <= 180; ++i)
 Check(scroll120.BitrateMbps == 3, "stale ACKs, repair overhead and sparse desktop changes cannot earn scroll probes");
 for (uint i = 181; i <= 420; ++i) scroll120.Observe(steadySwipe with { ReceiptNumber = i });
 Check(scroll120.BitrateMbps == 5 && scroll120.FramesPerSecond == 120, "clean 33 fps 4K scrolling restores quality at a 120 fps cap");
+{
+    var cellular = new VideoAdaptation(swipeProfile, internet: true);
+    var feed = steadySwipe with { SendInterval = TimeSpan.FromMilliseconds(33), PendingFrames = 2,
+        PictureBytes = 3000, WireBytes = 3350, LatestReceiptTime = TimeSpan.FromMilliseconds(46) };
+    for (uint i = 1; i <= 120; ++i)
+        cellular.Observe(feed with { ReceiptNumber = i <= 60 ? 1 : i, WireBytes = i <= 60 ? 3350 : 4700 });
+    Check(cellular.BitrateMbps == 3, "neither stale feedback nor excess repairs qualify a slow source for more bitrate");
+    for (uint i = 121; i <= 360; ++i)
+    {
+        int bytes = (int)(cellular.BitrateMbps * 1000);
+        cellular.Observe(feed with { ReceiptNumber = i, PictureBytes = bytes, WireBytes = bytes + bytes / 9 });
+    }
+    Check(cellular.BitrateMbps == 8 && cellular.FramesPerSecond == 120,
+        "a 30 Hz source filling 120 fps picture budgets earns measured cellular quality increases");
+}
 var recoveringSwipe = new VideoAdaptation(swipeProfile, internet: true);
 recoveringSwipe.EncoderStarted(1.75, true);
 var lightSwipe = steadySwipe with { PictureBytes = 1450, WireBytes = 1580, SendInterval = TimeSpan.FromMilliseconds(13) };
