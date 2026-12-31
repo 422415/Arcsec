@@ -1638,7 +1638,8 @@ public static class Session
             {
                 previous = receipts.Snapshot(encoded.Codec, Stopwatch.GetElapsedTime(began))
                     with { PacingTime = paced, PictureBytes = encoded.Data.Length, SendInterval = sendInterval,
-                           WaitedForRoom = now - beforeRoom >= interval / 2, Scrolling = (encoded.SourceCounts >> 63) != 0 };
+                           WaitedForRoom = now - beforeRoom >= interval / 2, Scrolling = (encoded.SourceCounts >> 63) != 0,
+                           WindowsSurfaces = (byte)(encoded.SourceCounts >> 48) };
                 videoDelivery?.Invoke(previous);
             }
             // A queued tail can sit until the next send. Check once during

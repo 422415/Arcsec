@@ -27,6 +27,8 @@ final class Diagnostics {
     private double longestSend;
     private long swipeArrivals,swipeTaken,swipeChecks,swipeChanged,swipePictures;
     private double swipeMs;
+    private long swipeBytes, movingPictures;
+    private double movingMs, targetMegabits;
     private boolean scrolling;
     private int quietWheelMs,longestQuietWheelMs,quietWheelRuns,quietWheelEvents,quietSurfaces;
     private final int[] wheelTargets=new int[4];
@@ -379,7 +381,7 @@ final class Diagnostics {
 
     // Windows reports WGC callbacks, capture attempts and the existing
     // pixel comparisons. Only the sampled pairs have a known pixel result.
-    synchronized void source(long counts,byte[] timing){
+    synchronized void source(long counts,byte[] timing,int bytes){
         if(ended!=0)return;
         hasSource|=counts!=0;
         int arrived=(int)(counts>>>48)&255, picked=(int)(counts>>>40)&255;
@@ -403,6 +405,14 @@ final class Diagnostics {
             swipeChecks+=sampled;
             swipeChanged+=different;
             swipePictures++;
+            // Match the host's active source intervals. Exclude idle repeats
+            // and sum the time-weighted target across bitrate changes.
+            if(arrived>0 && interval<=65){
+                movingMs+=interval;
+                swipeBytes+=bytes;
+                movingPictures++;
+                targetMegabits+=mbps(timing)*interval/1000;
+            }
         }
         scrolling=counts<0;
     }
@@ -627,6 +637,9 @@ final class Diagnostics {
         if(swipeMs>0)out.append(String.format(Locale.US,
             "Scrolling incl. 300 ms tail (%.2f s) · Windows surfaces / captured / sent per second %.1f / %.1f / %.1f · pixel pairs changed %d/%d sampled\n",
             swipeMs/1000,swipeArrivals*1000.0/swipeMs,swipeTaken*1000.0/swipeMs,swipePictures*1000.0/swipeMs,swipeChanged,swipeChecks));
+        if(movingPictures>0)out.append(String.format(Locale.US,
+            "Active scroll video (%.2f s) · payload / target %.2f / %.2f Mb/s · %.1f kB per picture\n",
+            movingMs/1000,swipeBytes*.008/movingMs,targetMegabits*1000/movingMs,swipeBytes*.001/movingPictures));
         if(quietWheelEvents>0)out.append(String.format(Locale.US,
             "Wheel input with few desktop updates (including page edges) · %d events, %d Windows surfaces, sustained pauses %d, longest %d ms\n"+
             "Wheel target samples (foreground / other window / mouse captured / unknown) %d / %d / %d / %d\n",

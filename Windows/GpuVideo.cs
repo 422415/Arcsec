@@ -226,6 +226,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     private bool restartedAfterDisplayChange, sentGpuFrame, triedOtherCapture;
     private bool? preferWindowsCapture;
     private double appliedBitrate = internet && adaptive ? VideoAdaptation.InternetStartupMbps : profile.Bitrate / 1_000_000;
+    private double encoderMbps;
     private string? lastStatus, fallback, reducedRateReason;
     private int forceJpeg;
     private bool acceptsSparseVideo, useHevc, hevcFailed;
@@ -413,6 +414,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
 
     public VideoFrame? Capture()
     {
+        bool suppressed = SkippedIdle;
         SkippedIdle = false;
         // A LAN viewer without negotiated setup can select a codec after capture starts.
         // Switch sources only on the capture thread, never on the input reader.
@@ -500,12 +502,12 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
                 }
                 // The live HEVC encoder accepts its bitrate only at creation.
                 // Give each Media Foundation encoder its own chance to adapt.
-                appliedBitrate = bitrate / 1_000_000.0;
+                encoderMbps = appliedBitrate = bitrate / 1_000_000.0;
                 adaptation?.EncoderStarted(targetMbps, canAdjustBitrate: !useHevc);
                 compressed ??= new byte[Session.MaximumFrame];
             }
 
-            if (sentGpuFrame) ApplyBitrate();
+            if (sentGpuFrame) ApplyBitrate(suppressed && Stopwatch.GetElapsedTime(lastGpu).TotalMilliseconds >= 120);
             if (useWindowsCapture && HideCursor != cursorHidden)
             {
                 // Suppress only the pointer embedded in this capture. The
@@ -679,13 +681,20 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
         return new VideoFrame(FrameCodec.Jpeg, data, pointer);
     }
 
-    private void ApplyBitrate()
+    private void ApplyBitrate(bool settling)
     {
-        if (adaptation is null || !adaptation.CanAdjustBitrate || adaptation.BitrateMbps == appliedBitrate) return;
+        if (adaptation is null || !adaptation.CanAdjustBitrate) return;
+        double requested = adaptation.EncoderMbps(settling);
+        if (requested == encoderMbps)
+        {
+            appliedBitrate = adaptation.BitrateMbps;
+            return;
+        }
         try
         {
-            if (NativeVideo.LanSetEncoderBitrate(encoder, (int)(adaptation.BitrateMbps * 1_000_000)) == 0)
+            if (NativeVideo.LanSetEncoderBitrate(encoder, (int)(requested * 1_000_000)) == 0)
             {
+                encoderMbps = requested;
                 appliedBitrate = adaptation.BitrateMbps;
                 return;
             }

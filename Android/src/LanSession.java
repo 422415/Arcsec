@@ -851,7 +851,7 @@ final class LanSession implements Closeable {
         source.readFully(picture.data,0,size);
         picture.arrived=System.nanoTime();
         if(activity)log.activity(picture.arrived,idleMs,picture.timing,sourceCounts,wheelTarget);
-        if(activity && sourceTiming)log.source(sourceCounts,picture.timing);
+        if(activity && sourceTiming)log.source(sourceCounts,picture.timing,size);
         boolean orderedUdp=picture.udp && path.timing.frame==number+1;
         if(picture.udp)number=path.timing.frame-1;
         picture.id=++number;
