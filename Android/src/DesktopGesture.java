@@ -6,8 +6,8 @@ final class DesktopGesture {
     Mode mode=Mode.IDLE;
     private final float slop,step;
     private float wheelY;
-    private int wheelSent;
-    boolean retargeted;
+    private int wheelSent,partialStep;
+    boolean targeted,retargeted;
     private boolean tapPair;
     private float secondX,secondY;
     float targetX,targetY;
@@ -47,8 +47,8 @@ final class DesktopGesture {
 
     void begin(float x,float y,float span,long grant,Mode mode){
         this.x=x;this.y=wheelY=y;this.span=span;this.grant=grant;this.mode=mode;
-        wheelSent=0;
-        retargeted=false;
+        wheelSent=partialStep=0;
+        targeted=retargeted=false;
     }
 
     void beginTap(float px,float py,long permission,long time){
@@ -113,12 +113,23 @@ final class DesktopGesture {
         return mode;
     }
 
-    int wheel(float py){
-        // Keep 120 Windows units per step, including slow movements that
-        // used to wait for a five-unit batch. Round the entire stroke once.
+    int wheel(float py,boolean stalled,boolean up){
+        // Round cumulative travel so high-resolution swipes retain small deltas.
         int travel=Math.round((py-wheelY)*120/step);
         int delta=travel-wheelSent;
         wheelSent=travel;
-        return delta;
+        if(!stalled){
+            partialStep=0;
+            return delta;
+        }
+        // If the page stops responding, use conventional 120-unit detents.
+        // Only new travel counts. Never replay a stalled swipe or let a
+        // leftover fraction absorb a reversal away from the page edge.
+        if((delta<0 && partialStep>0) || (delta>0 && partialStep<0))partialStep=0;
+        partialStep+=delta;
+        int whole=partialStep/120*120;
+        partialStep-=whole;
+        // Preserve a short swipe even if it never crossed a complete step.
+        return up && !targeted && whole==0?partialStep:whole;
     }
 }

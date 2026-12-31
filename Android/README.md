@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.70.0 viewer with the Windows 0.80.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.71.0 viewer with the Windows 0.80.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.70.0 over versions 0.1.1 through 0.69.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.71.0 over versions 0.1.1 through 0.70.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -117,6 +117,8 @@ With Windows 0.74.0, **Motion** shows the session's rendered frame rate outside 
 If Internet playback stays on the relay, **Copy connection details** lists failed direct UDP checks by stage and count. This includes mapping failures on either device, whether the PC received an authenticated knock, whether the phone saw a challenge and whether the PC confirmed the reply. When using iroh datagrams, the UDP counters include these packets and kernel timestamps measure their arrival at the phone’s local bridge socket. The report omits addresses and session keys.
 
 With Windows 0.76.0 and Android 0.66.0, **Scrolling** compares Windows Graphics Capture updates, surfaces picked up for encoding and pictures sent per second. It includes the first 300 ms after the last wheel event. Windows samples pixel changes using its existing comparisons. A new surface can contain identical pixels. The interval rows also show wheel events, empty capture polls, repeats skipped, late encoder polls, the longest send gap and the phone's receive and render counts.
+
+If you keep swiping while the desktop stays still, Arcsec temporarily groups new movement into standard mouse-wheel steps and targets the position under your finger. Smooth scrolling resumes when the desktop starts updating again or you pause. **Scroll recovery** counts steps requested and pauses followed by fresh frames. Reaching the end of a page can also trigger this check.
 
 During a session, choose **Show stats** and then **Copy logs** on the toolbar. After a disconnect or failed attempt, use **Settings → Copy connection details**. Copy before trying another connection. Only the latest attempt is kept in memory, and closing the app process clears it.
 
