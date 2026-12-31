@@ -1193,20 +1193,47 @@ Check(scroll120.BitrateMbps == 5 && scroll120.FramesPerSecond == 120, "clean 33 
     }
     Check(slowDesktop.BitrateMbps == 4 && slowDesktop.EncoderMbps(false) == 12 && slowDesktop.FramesPerSecond == 120,
         "spend more of the 4 Mbps budget on a real 30 Hz WGC source without raising the wire target or lowering the cap");
-    for (uint i = 25; i <= 26; i++)
+    for (uint i = 25; i <= 27; i++)
     {
-        Check(slowDesktop.EncoderMbps(true) == 16, "refine a stopped swipe within the existing idle refreshes");
+        Check(slowDesktop.EncoderMbps(true) == 24, "refine a stopped swipe within the existing idle refreshes");
         slowDesktop.Observe(phone with { ReceiptNumber = i, WindowsSurfaces = 0, Scrolling = false,
             SendInterval = TimeSpan.FromMilliseconds(183) });
     }
     Check(slowDesktop.EncoderMbps(true) == 4, "idle traffic does not extend the detail budget");
-    for (uint i = 27; i <= 48; i++) slowDesktop.Observe(phone with { ReceiptNumber = i });
+    for (uint i = 28; i <= 48; i++) slowDesktop.Observe(phone with { ReceiptNumber = i });
     Check(slowDesktop.EncoderMbps(false) > slowDesktop.BitrateMbps, "recover the slow source allowance after idle");
     for (uint i = 49; i <= 50; i++)
         slowDesktop.Observe(phone with { ReceiptNumber = i, SendInterval = TimeSpan.FromMilliseconds(8) });
     Check(slowDesktop.EncoderMbps(false) == slowDesktop.BitrateMbps, "release extra bytes promptly when the desktop wakes");
     slowDesktop.Observe(phone with { ReceiptNumber = 51, WaitedForRoom = true });
     Check(slowDesktop.EncoderMbps(true) == slowDesktop.BitrateMbps, "a blocked sender cancels refinement");
+
+    var handoff = new VideoAdaptation(swipeProfile, internet: true);
+    handoff.Observe(phone);
+    for (uint i = 1; i <= 17; i++)
+        handoff.Observe(phone with { ReceiptNumber = i, RelayFallback = true, DirectMedia = false });
+    for (uint i = 0; i <= 420; i++)
+    {
+        int bytes = (int)(handoff.EncoderMbps(false) * 1000);
+        handoff.Observe(phone with { ReceiptNumber = i + 18, SendInterval = TimeSpan.FromMilliseconds(31.25),
+            PictureBytes = bytes, WireBytes = bytes + bytes / 10,
+            LatestReceiptTime = TimeSpan.FromMilliseconds(i % 12 == 5 ? 72 : 42) });
+        if (i == 95) Check(handoff.EncoderMbps(false) == 3, "hold the relay budget for three seconds");
+        if (i == 125) Check(handoff.EncoderMbps(false) >= 9, "restore detail at 32 Hz despite isolated late ACKs");
+    }
+    Check(handoff.BitrateMbps == 12 && handoff.EncoderMbps(false) == 36,
+        "measured, drained 4K swipes can reach 12 Mbps with the desktop asleep");
+
+    var fastPhone = new VideoAdaptation(swipeProfile, internet: true);
+    for (uint i = 1; i <= 144; i++)
+    {
+        int bytes = (int)(fastPhone.BitrateMbps * 800);
+        fastPhone.Observe(phone with { ReceiptNumber = i, SendInterval = TimeSpan.FromMilliseconds(8.4),
+            BaselineReceiptTime = TimeSpan.FromMilliseconds(36), LatestReceiptTime = TimeSpan.FromMilliseconds(42),
+            PendingFrames = 5, PictureBytes = bytes, WireBytes = bytes + bytes / 10 });
+    }
+    Check(fastPhone.BitrateMbps > 5 && fastPhone.EncoderMbps(false) == fastPhone.BitrateMbps,
+        "a 120 Hz desktop with five pictures in flight can gain quality without a slow desktop allowance");
 }
 var recoveringSwipe = new VideoAdaptation(swipeProfile, internet: true);
 recoveringSwipe.EncoderStarted(1.75, true);

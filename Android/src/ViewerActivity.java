@@ -266,8 +266,10 @@ public final class ViewerActivity extends Activity {
         Switch box=new Switch(this);
         box.setMinimumHeight(style.dp(48));
         box.setContentDescription(text);
-        box.setChecked(options.getBoolean(key,defaultValue));
-        box.setOnCheckedChangeListener((v,value)->options.edit().putBoolean(key,value).apply());
+        if(key!=null){
+            box.setChecked(options.getBoolean(key,defaultValue));
+            box.setOnCheckedChangeListener((v,value)->options.edit().putBoolean(key,value).apply());
+        }
         row.setOnClickListener(v->box.toggle());
         row.addView(box);
         body.addView(row,fill());
@@ -290,10 +292,10 @@ public final class ViewerActivity extends Activity {
         LinearLayout panel=style.card();
         panel.setPadding(style.dp(16),style.dp(4),style.dp(16),style.dp(4));
         style.action(panel,R.drawable.globe,"Add PC over Internet","Save a PC using its add code",
-                ()->{close.run();internet("Add PC",null,true);});
+                ()->{close.run();internet("Add PC",null,true,false);});
         style.divider(panel);
         style.action(panel,R.drawable.invitation,"Internet invitation","View once with a private invitation",
-                ()->{close.run();internet("Internet invitation",null,false);});
+                ()->{close.run();internet("Internet invitation",null,false,false);});
         style.divider(panel);
         style.action(panel,R.drawable.computer,"Enter local address","Pair or use a local invitation",
                 ()->{close.run();manual();});
@@ -339,14 +341,14 @@ public final class ViewerActivity extends Activity {
             ImageButton more=style.iconButton(R.drawable.more,"Manage "+name,()->manage(name,ip));
             more.setBackground(style.ripple(0,24));
             row.addView(more,style.dp(48),style.dp(48));
-            style.space(card,14);
+            Switch virtual=option(card,null,"Virtual screen","For this connection only. Turns off other displays and may move windows. Restoring the layout may wake the monitor.",false);
             LinearLayout routes=style.row();
             boolean remote=options.contains(routeKey(ip));
-            routes.addView(style.button("Local network",!remote,()->connect(name,ip,null)),flex());
+            routes.addView(style.button("Local network",!remote,()->connect(name,ip,null,virtual.isChecked())),flex());
             style.space(routes,10);
-            routes.addView(style.button("Internet",remote,()->internet(name,ip,false)),flex());
+            routes.addView(style.button("Internet",remote,()->internet(name,ip,false,virtual.isChecked())),flex());
             card.addView(routes,fill());
-        }else row.addView(style.button("Pair",true,()->connect(name,ip,null)));
+        }else row.addView(style.button("Pair",true,()->connect(name,ip,null,false)));
         parent.addView(card,fill());
     }
 
@@ -354,7 +356,7 @@ public final class ViewerActivity extends Activity {
         return "iroh."+hosts.getString(ip,"").split("\n",2)[1];
     }
 
-    private void internet(String name,String ip,boolean adding){
+    private void internet(String name,String ip,boolean adding,boolean virtualScreen){
         boolean invited=ip==null && !adding;
         LinearLayout form=style.column();
         int pad=style.dp(22);form.setPadding(pad,pad/2,pad,0);
@@ -409,6 +411,7 @@ public final class ViewerActivity extends Activity {
                     if(saved==null)throw new IOException("Use an Internet invitation for an unsaved PC.");
                     byte[] pin=Base64.getDecoder().decode(saved.split("\n",2)[1]);
                     current=new Attempt(null,LanSession.privateIp(ip),name,null,pin,destination);
+                    current.session.virtualScreen=virtualScreen;
                 }
                 dialog.dismiss();
                 stopDiscovery();
@@ -515,12 +518,12 @@ public final class ViewerActivity extends Activity {
             if(!token.isEmpty() && !token.matches("[A-Za-z0-9_-]{64}")){
                 code.setError("Paste the 64-character code from the PC.");return;
             }
-            dialog.dismiss();connect("PC at "+ip,ip,token.isEmpty()?null:token);
+            dialog.dismiss();connect("PC at "+ip,ip,token.isEmpty()?null:token,false);
         });
         dialog.setOnDismissListener(d->{code.setText("");address=null;code=null;});
     }
 
-    private void connect(String name,String ip,String invitation){
+    private void connect(String name,String ip,String invitation,boolean virtualScreen){
         if(!active || current!=null)return;
         try{
             Nearby net=network();
@@ -533,6 +536,7 @@ public final class ViewerActivity extends Activity {
                 throw new IOException("Nearby pairing needs the same subnet. Use a one-time invitation instead.");
             stopDiscovery();
             current=new Attempt(net.local,pc,entry==null?name:entry.split("\n",2)[0],invitation,pin,null);
+            current.session.virtualScreen=virtualScreen && pin!=null;
             current.begin();
         }catch(IOException e){
             latest=new Diagnostics();
@@ -649,6 +653,7 @@ public final class ViewerActivity extends Activity {
                         current=new Attempt(null,host,name,null,pin,relay);
                         current.retry=true;
                         current.session.tryDirectVideo=session.tryDirectVideo;
+                        current.session.virtualScreen=session.virtualScreen;
                         current.session.requestFec=session.requestFec;
                         current.begin();
                     });

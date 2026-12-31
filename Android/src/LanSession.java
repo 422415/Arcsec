@@ -28,6 +28,7 @@ final class LanSession implements Closeable {
     private static final int POINTER = 13, RECEIVED = 14, AVC = 17, TIMING = 25, HEVC420 = 26;
     private static final int TIMING_FLAG=0x0200_0000, HEVC_FLAG=0x0100_0000;
     boolean preferHevc,enableControl=true,tryDirectReceipts,tryDirectVideo,tryLanVideo,allowLocalVideo=true,requestFec=true;
+    boolean virtualScreen;
     int height60,height120,targetHeight,targetFps;
     float displayHz;
     String decoderName;
@@ -235,7 +236,17 @@ final class LanSession implements Closeable {
             byte[] hello=ByteBuffer.allocate(20).put(ascii(version)).put(code,0,16).array();
             try { out.write(hello); }
             finally { Arrays.fill(hello,(byte)0); Arrays.fill(code,(byte)0); }
-        } else out.write(nearby?NEARBY:ascii(internet?(tryDirectVideo?"LNI3":tryDirectReceipts?"LNI2":"LNI1"):"LNS4"));
+        } else if(nearby)out.write(NEARBY);
+        else {
+            // An older host must reject a virtual request before it can
+            // share the physical screen. Keep the same transport negotiation.
+            byte[] hello=ascii(internet?(tryDirectVideo?"LNI3":tryDirectReceipts?"LNI2":"LNI1"):"LNS4");
+            if(virtualScreen){
+                hello[0]='V';
+                log.event("Requesting a temporary virtual screen");
+            }
+            out.write(hello);
+        }
         if(nearby) {
             byte[] self=hash(client[0].getEncoded());
             byte[] commit=new byte[32], nonce=new byte[32], other=new byte[32];
@@ -255,7 +266,10 @@ final class LanSession implements Closeable {
         }
         step(APPROVAL);
         tls.setSoTimeout(35000);
-        if(in.readUnsignedByte()!=1) throw new IOException("The PC declined the request.");
+        if((virtualScreen?in.read():in.readUnsignedByte())!=1) throw new IOException(virtualScreen?
+            "Virtual screen unavailable. Check the Windows host version, Parsec display adapter and automatic control.":
+            "The PC declined the request.");
+        if(virtualScreen)log.event("Temporary virtual screen active");
         String protocol=(internet?tryDirectVideo:saved!=null)?tls.getApplicationProtocol():null;
         wheelTiming="arcsec-media/3".equals(protocol) || "arcsec-saved/3".equals(protocol);
         sourceTiming=wheelTiming || "arcsec-media/2".equals(protocol) || "arcsec-saved/2".equals(protocol);
