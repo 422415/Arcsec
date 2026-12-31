@@ -1,6 +1,6 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.75.0 viewer with the Windows 0.84.1 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.75.0 viewer with the Windows 0.85.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
@@ -43,7 +43,9 @@ In connection details, **Windows surfaces** shows how often Windows supplied an 
 
 iroh handles discovery and transport. The PC publishes its relay location. Relays can see network addresses, timing and traffic volume. The phone and PC verify each other’s saved certificates over TLS 1.3. Keep setup codes private. Streaming can use several gigabytes of mobile data per hour.
 
-For a weak mobile signal, leave automatic quality on in **Settings** on the PC. Under sustained congestion the PC reduces bitrate first. The PC keeps 1080p when recent full-size motion and recovery packets fit within 2 Mb/s on direct UDP. Otherwise it tries a lower bitrate at full size before switching to 720p if congestion continues. The bitrate can fall to 1 Mb/s before the PC reduces frame rate. Direct HEVC at 50 fps or higher tries a bitrate below 1.5 Mb/s before a resize. It can restore the original size after four stable windows at 2 Mb/s once the frame rate recovers. Compatible Android HEVC decoders stay open through size changes. Text may look softer during the switch to 720p. For 1080p60 select **1080p** and **60 fps** in **Stream quality**. The host sends fewer pictures while the desktop is still.
+For a weak mobile signal, leave automatic quality on in **Settings** on the PC. With **4K at 120 fps** over direct Internet HEVC, if the queue keeps growing at 3 Mb/s or less, Windows can temporarily send 60 and then 30 fps. This leaves more detail for each picture. If congestion persists, the host can still reduce resolution to 720p. When delivery improves, it restores picture quality before returning to 120 fps.
+
+For 1080p60 select **1080p** and **60 fps** in **Stream quality**. The PC keeps 1080p when recent full-size motion and recovery packets fit within 2 Mb/s on direct UDP. Otherwise it tries a lower bitrate at full size before switching to 720p if congestion continues. The bitrate can fall to 1 Mb/s before the PC reduces frame rate. Direct HEVC at 50 fps or higher tries a bitrate below 1.5 Mb/s before a resize. It can restore the original size after four stable windows at 2 Mb/s once the frame rate recovers. Compatible Android HEVC decoders stay open through size changes. Text may look softer during the switch to 720p. The host sends fewer pictures while the desktop is still.
 
 If the first UDP check fails, the phone retries while video plays through the relay. With HEVC enabled, the phone starts looking for a new route while waiting for the first relay picture. It negotiates the same timing and recovery features for either starting route. If fresh fragments of the expected picture arrive during recovery, the phone gives them up to 180 ms to finish within the existing 800 ms limit. After a direct stream drops to the relay, the phone tests that path again. Two successful checks allow direct video to resume. **Copy logs** shows the picture where each switch occurred. If Internet playback from a saved PC times out or the socket connection breaks, the app tries one fresh connection while open. Cancel or leave the app to stop it.
 

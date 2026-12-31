@@ -103,12 +103,19 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
 
     public void UseFrameRateOnly() => CanAdjustBitrate = false;
 
+    private bool Adaptive4K120 => internet && CanAdjustBitrate && previousCodec == FrameCodec.Hevc420 &&
+        profile.Height == 2160 && profile.FramesPerSecond == 120;
+
     // Media Foundation divides the mean rate by the negotiated 120 fps even
     // when WGC supplies 30 pictures/s. Only change the encoder's allowance.
     // The sender, queue and diagnostics continue to use BitrateMbps.
     public double EncoderMbps(bool settling)
     {
         double factor = settling && detailPictures > 0 ? 6 : pictureFactor;
+        // The encoder still divides by 120 after we slow the capture timer.
+        // Spend 75% of the wire target on pictures, leaving room for repairs.
+        if (Adaptive4K120 && wasDirect && FramesPerSecond < 120)
+            factor = Math.Clamp(.75 * profile.FramesPerSecond / FramesPerSecond, 1, 3);
         return Math.Min(MaximumBitrateMbps, BitrateMbps * factor);
     }
 
@@ -207,6 +214,8 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             double sample = delivery.LatestReceiptTime?.TotalMilliseconds ?? receipt;
             double extra = sample - (delivery.BaselineReceiptTime?.TotalMilliseconds ?? sample);
             bool directHevc = delivery.DirectMedia && delivery.Codec == FrameCodec.Hevc420 && fpsLimit >= 50;
+            bool tradeCadence = Adaptive4K120 && delivery.DirectMedia && FramesPerSecond > 30 &&
+                BitrateMbps <= InternetStartupMbps;
             double outageFloor = directHevc && !ReducedResolution ? FullSizeHevcFloorMbps : 1;
             // At 60 fps two complete measurement windows cost 400 ms. When
             // several more pictures than the route normally carries are in
@@ -289,7 +298,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 // A first cut can leave a whole second of cooldown while the
                 // opening queue is still growing. Require distinct late ACKs
                 // and overdue pictures before going straight to the 1080p floor.
-                if (directHevc && !ReducedResolution && FramesPerSecond >= 50 &&
+                if (!tradeCadence && directHevc && !ReducedResolution && FramesPerSecond >= 50 &&
                     delivery.ReceiptNumber > 0 && delivery.ReceiptNumber <= 2 * fpsLimit &&
                     BitrateMbps is > FullSizeHevcFloorMbps and <= InternetStartupMbps &&
                     newReceipt && risingDelay >= 4 && extra >= 3 * RisingDelayMs &&
@@ -307,7 +316,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     backoffMs = 60 * period;
                     risingDelay = stableWindows = 0;
                 }
-                else if (directHevc && FramesPerSecond >= 50 && backoffMs == 0 &&
+                else if (!tradeCadence && directHevc && FramesPerSecond >= 50 && backoffMs == 0 &&
                     BitrateMbps is > 1.25 and <= InternetBitrateMbps && queued >= 3)
                 {
                     // At low rates require three distinct delayed receipts or
@@ -335,7 +344,8 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             }
             bool busyWriter = (delivery.WaitedForRoom && !flushing) || write >= period;
             if (busyWriter) blocked++;
-            if (busyWriter || (newReceipt && extra > 60 && (!delivery.DirectMedia || stalled || risingDelay > 0))) congested++;
+            if (busyWriter || (tradeCadence && (stalled || (newReceipt && risingDelay >= 2))) ||
+                (newReceipt && extra > 60 && (!delivery.DirectMedia || stalled || risingDelay > 0))) congested++;
             else if (!flushing && !stalled && delivery.ReceiptTime.HasValue && extra < 35 && write < period * 0.5)
             {
                 clear++;
@@ -451,7 +461,15 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     pictureFactor = Math.Max(1, Math.Floor(4 * pictureFactor / mobileLoad) / 4);
                 }
             }
-            if (blocked >= 3 || congested >= 6)
+            // On a fast 4K desktop, late receipts can keep arriving without
+            // blocking writes. Try fewer, more detailed pictures before 720p.
+            if (tradeCadence && (blocked >= 3 || congested >= 6))
+            {
+                FramesPerSecond = FramesPerSecond > 60 ? 60 : 30;
+                fullSizeMbps = overheadMbps = 0;
+                congestedWindows = stableWindows = 0;
+            }
+            else if (blocked >= 3 || congested >= 6)
             {
                 if (directHevc && BitrateMbps >= InternetBitrateMbps) recoveringHighRate = true;
                 stableWindows = 0;
@@ -497,7 +515,9 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 congestedWindows = 0;
                 // Below the normal range, restore quality only after fresh
                 // receipts show the route has drained at the current cadence.
-                bool restoring = delivery.DirectMedia && (ReducedResolution || BitrateMbps < MinimumBitrateMbps);
+                bool capped4K = Adaptive4K120 && FramesPerSecond < fpsLimit;
+                bool restoring = delivery.DirectMedia && (ReducedResolution || BitrateMbps < MinimumBitrateMbps ||
+                    (capped4K && FramesPerSecond >= 60 && BitrateMbps < InternetBitrateMbps));
                 bool drained = blocked <= (restoring ? 1 : 0) && clearReceipts >= 6 &&
                     delivery.BaselineReceiptTime is { } baseline && extra < 35 &&
                     delivery.PendingFrames <= Math.Ceiling(baseline.TotalMilliseconds / period) + (restoring ? 2 : 1);
@@ -547,6 +567,12 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     canProbe = false;
                 if (measured && overheadMbps > .2 * BitrateMbps && wireMbps > BitrateMbps)
                     canProbe = false;
+                // Keep the lower cadence through a relay detour. Require
+                // fresh, in-budget motion before restoring detail and then FPS.
+                if (capped4K && (delivery.DirectMedia || returnMbps > 0))
+                    canProbe &= delivery.DirectMedia && drained && blocked == 0 && !queueGrew &&
+                        (measured || scrollPictures >= 6) && load is > 0 and <= 1 &&
+                        backoffMs == 0 && outageRemainingMs == 0;
                 // A pair of late, queued ACKs can drain before the last
                 // sample. Rebuild confidence before the next HEVC rate probe.
                 // After clustered stalls require two extra seconds of clear,
@@ -565,7 +591,15 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 double windowDuration = measuredMobile ? Math.Clamp(windowSeconds, WindowSize / (double)fpsLimit, .4)
                     : WindowSize / (double)fpsLimit;
                 int extraWindows = settlingCluster ? (int)Math.Ceiling(2 / windowDuration) : 0;
-                if (FramesPerSecond < fpsLimit)
+                if (capped4K && delivery.DirectMedia && !restoring)
+                {
+                    if (canProbe && stableWindows >= 3)
+                    {
+                        FramesPerSecond = FramesPerSecond < 60 ? 60 : fpsLimit;
+                        stableWindows = 0;
+                    }
+                }
+                else if (FramesPerSecond < fpsLimit && !(capped4K && restoring))
                 {
                     if (delivery.DirectMedia ? stableWindows >= 1 && drained : stableWindows >= 2)
                     {

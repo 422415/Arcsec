@@ -1234,6 +1234,37 @@ Check(scroll120.BitrateMbps == 5 && scroll120.FramesPerSecond == 120, "clean 33 
     }
     Check(fastPhone.BitrateMbps > 5 && fastPhone.EncoderMbps(false) == fastPhone.BitrateMbps,
         "a 120 Hz desktop with five pictures in flight can gain quality without a slow desktop allowance");
+
+    var crowded4K = new VideoAdaptation(swipeProfile, internet: true);
+    var latePhone = phone with { WindowsSurfaces = 2, PendingFrames = 14,
+        BaselineReceiptTime = TimeSpan.FromMilliseconds(36), LatestReceiptTime = TimeSpan.FromMilliseconds(145),
+        OldestPendingAge = TimeSpan.FromMilliseconds(124) };
+    uint ack = 500;
+    for (int i = 0; i < 24; i++)
+    {
+        crowded4K.Observe(latePhone with { ReceiptNumber = ++ack,
+            SendInterval = TimeSpan.FromSeconds(1.0 / crowded4K.FramesPerSecond) });
+        if (i == 11) Check(crowded4K.FramesPerSecond == 60 && crowded4K.EncoderMbps(false) == 4.5,
+            "sustained late receipts reduce 4K cadence even when writes never block");
+    }
+    Check(crowded4K.FramesPerSecond == 30 && !crowded4K.ReducedResolution &&
+        crowded4K.BitrateMbps == 3 && crowded4K.EncoderMbps(false) == 9,
+        "spend the existing wire budget on clearer pictures before reducing resolution");
+    for (int i = 0; i < 36; i++)
+        crowded4K.Observe(phone with { ReceiptNumber = ++ack, DirectMedia = false, RelayFallback = true });
+    for (int i = 0; i < 36; i++)
+        crowded4K.Observe(phone with { ReceiptNumber = ++ack, Scrolling = false, WindowsSurfaces = 0,
+            SendInterval = TimeSpan.FromMilliseconds(183) });
+    Check(crowded4K.FramesPerSecond == 30, "a relay detour and idle pictures do not release the temporary limit");
+    for (int i = 0; i < 300 && crowded4K.FramesPerSecond < 120; i++)
+    {
+        int bytes = (int)(crowded4K.EncoderMbps(false) * 900);
+        crowded4K.Observe(phone with { ReceiptNumber = ++ack, WindowsSurfaces = 2,
+            SendInterval = TimeSpan.FromSeconds(1.0 / crowded4K.FramesPerSecond),
+            PictureBytes = bytes, WireBytes = bytes + bytes / 10 });
+    }
+    Check(crowded4K.FramesPerSecond == 120 && crowded4K.BitrateMbps >= 5 &&
+        crowded4K.EncoderMbps(false) == crowded4K.BitrateMbps, "restore quality before returning to 120 fps");
 }
 var recoveringSwipe = new VideoAdaptation(swipeProfile, internet: true);
 recoveringSwipe.EncoderStarted(1.75, true);
