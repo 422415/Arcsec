@@ -6,6 +6,7 @@ final class DesktopGesture {
     Mode mode=Mode.IDLE;
     private final float slop,step;
     private float wheelY;
+    private int wheelSent;
     private boolean tapPair;
     private float secondX,secondY;
     float targetX,targetY;
@@ -45,6 +46,7 @@ final class DesktopGesture {
 
     void begin(float x,float y,float span,long grant,Mode mode){
         this.x=x;this.y=wheelY=y;this.span=span;this.grant=grant;this.mode=mode;
+        wheelSent=0;
     }
 
     void beginTap(float px,float py,long permission,long time){
@@ -110,10 +112,11 @@ final class DesktopGesture {
     }
 
     int wheel(float py){
-        // Send smaller movements on slow swipes without changing travel.
-        // Keep the fractional distance for the next touch sample.
-        int ticks=(int)((py-wheelY)*24/step);
-        wheelY+=ticks*step/24;
-        return ticks*5;
+        // Keep 120 Windows units per step, including slow movements that
+        // used to wait for a five-unit batch. Round the entire stroke once.
+        int travel=Math.round((py-wheelY)*120/step);
+        int delta=travel-wheelSent;
+        wheelSent=travel;
+        return delta;
     }
 }

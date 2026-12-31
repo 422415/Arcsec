@@ -752,13 +752,16 @@ using Arcsec;
     Check(!await slot, "initial relay resumes on cumulative ACK");
 
     using var retry = new DirectRetry();
+    bool? localBudget = null;
     var detour = new Session.VideoReceipts(true, null) {
+        SetLocalVideo = local => localBudget = local,
         Retry = retry, RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => { }
     };
     detour.EnablePathTiming();
     Check(detour.PathTiming.Task.IsCompletedSuccessfully, "report timing before a UDP retry succeeds");
-    using var freshRoute = new DirectVideo(new UdpClient(), RandomNumberGenerator.GetBytes(32));
+    using var freshRoute = new DirectVideo(new UdpClient(), RandomNumberGenerator.GetBytes(32)) { VerifiedLocal = true };
     detour.Attach(freshRoute);
+    Check(localBudget is null, "a suspended LAN candidate must not raise the relay bitrate");
     Check(freshRoute.PathTiming, "apply negotiated feedback to a route attached after relay startup");
     for (uint i = 1; i <= 2; ++i)
     {
@@ -782,6 +785,7 @@ using Arcsec;
     detour.RequestUdp(4);
     Check(detour.CaptureRouteRefresh(() => throw new Exception("unnecessary keyframe"), 1.5) is null,
         "a short ordered relay tail needs no second reference on return");
+    Check(localBudget == true, "apply the verified LAN budget before the first direct frame");
 
     // Picture 4294 alone cost 168467 bytes before parity. If a forced
     // restart fails, the previous receipt can still advance ordered replay.
@@ -824,9 +828,10 @@ using Arcsec;
 
     // #2665 blocked nine later pictures. Ordered arrivals then caught up
     // during the relay request, leaving one delta and the new UDP IDR.
-    using var hole = new DirectVideo(source, RandomNumberGenerator.GetBytes(32));
+    using var hole = new DirectVideo(source, RandomNumberGenerator.GetBytes(32)) { VerifiedLocal = true };
     int forced = 0;
     var handoff = new Session.VideoReceipts(true, hole) {
+        SetLocalVideo = local => localBudget = local,
         RelayWindowEnabled = true, RelayRefreshEnabled = true, RequestKeyFrame = () => forced++
     };
     handoff.RequestRepair(0);
@@ -853,6 +858,7 @@ using Arcsec;
     handoff.Received(10, true);
     Check(handoff.CaptureRouteRefresh(() => throw new Exception("duplicate IDR"), 1.25) is null,
         "late ordered receipts leave a short replay instead of a second keyframe");
+    Check(localBudget == false, "leave LAN quality before encoding a relay successor");
     await handoff.SwitchRouteAsync(tx, timeout.Token, restart: false);
     byte[] tailReplay = new byte[9 * 8 + 4759 + 17390 + 48];
     await rx.ReadExactlyAsync(tailReplay, timeout.Token);
@@ -1000,6 +1006,15 @@ using Arcsec;
     elapsed = TimeSpan.Zero;
     for (int i = 1; i < 36; ++i) elapsed += swipeBurst.NextDelay(elapsed);
     Check(elapsed.TotalMilliseconds is > 9 and < 10, "spread a healthy 4K scroll burst without blocking capture for 80 ms");
+    foreach (bool onLan in new[] { false, true })
+    {
+        var swipeTrain = new DirectVideo.PacketPacer(24, 120, wireBytes: 28_000, targetMbps: 36,
+            fastScroll: true, localVideo: onLan);
+        elapsed = TimeSpan.Zero;
+        for (int i = 1; i < 24; ++i) elapsed += swipeTrain.NextDelay(elapsed);
+        Check(Math.Abs(elapsed.TotalMilliseconds - (onLan ? 2.083 : 3.333)) < .01,
+            "only shorten the healthy 4K120 packet train on verified LAN video");
+    }
     foreach (var (mbps, spanMs) in new[] { (3, 80.0), (8, 42.157) })
     {
         var refresh = new DirectVideo.PacketPacer(36, 60, wireBytes: 42_157, targetMbps: mbps, independent: true);

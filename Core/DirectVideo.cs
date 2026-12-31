@@ -18,6 +18,7 @@ internal sealed class DirectVideo : IDisposable
     public const int RepairWindow = 6;
     internal const int LowRateBurstBytes = 40 * 1024;
     private readonly UdpClient socket;
+    internal bool VerifiedLocal { get; init; }
     private readonly AesGcm cipher;
     private const int StripeSize = 12;
     public volatile bool ForwardErrorCorrection;
@@ -120,7 +121,11 @@ internal sealed class DirectVideo : IDisposable
             catch (SocketException) { verdict = 0x88; }
             bool success = verdict is 1 or 2 or 3;
             await write(new byte[] { success || detailed ? verdict : (byte)0 }, stop);
-            return success ? new DirectVideo(socket, offer.AsSpan(44), iroh) : null;
+            // A saved LAN session checks its bound private peer as route 1.
+            // Only route 2 proves a private candidate in an Internet session.
+            return success ? new DirectVideo(socket, offer.AsSpan(44), iroh) {
+                VerifiedLocal = verdict == 2 || (verdict == 1 && LanAddress.IsPrivate(peer.Address))
+            } : null;
         }
         finally { CryptographicOperations.ZeroMemory(offer); }
     }
@@ -232,11 +237,18 @@ internal sealed class DirectVideo : IDisposable
         internal PacketPacer(int packets, int fps, bool opening = false, int wireBytes = 0, double targetMbps = 0,
             bool independent = false, bool warmingUp = false, int credit = 0, bool drainingHevc = false,
             bool returningHevc = false, bool steadyHevc = false, bool recoveredHevc = false, bool stallKey = false,
-            bool fastScroll = false)
+            bool fastScroll = false, bool localVideo = false)
         {
             const long maxSpan = 80 * TimeSpan.TicksPerMillisecond;
             int intervals = Math.Max(1, packets - 1);
             long span = opening && packets > 32 ? maxSpan : TimeSpan.TicksPerSecond * 2 / 5 / fps;
+            // A 5 ms encode plus the normal 3.33 ms packet train already
+            // fills a 120 Hz slot. Leave room for WGC and socket overhead
+            // on a drained LAN. Keep full shaping for oversized changes.
+            if (localVideo && fastScroll && fps == 120 && !opening && !warmingUp && !independent &&
+                !returningHevc && targetMbps >= VideoAdaptation.InitialBitrateMbps &&
+                wireBytes * 8.0 * fps <= targetMbps * 1_000_000)
+                span = TimeSpan.TicksPerSecond / (4 * fps);
             spacing = Math.Min(500 * TimeSpan.TicksPerMicrosecond, span / intervals);
             bool steadyMotion = steadyHevc && fps >= 50 && targetMbps > 2 && !independent && !opening && !warmingUp;
             bool recovered = recoveredHevc && fps >= 50 && targetMbps >= 2 && !warmingUp && !opening &&
@@ -417,7 +429,7 @@ internal sealed class DirectVideo : IDisposable
             var pacer = new PacketPacer(parts + stripes, fps, opening: id == 1,
                 wireBytes: frame.WireBytes, targetMbps: targetMbps, independent: independent,
                 warmingUp: hevc && fps >= 50 && id <= fps, credit: credit,
-                drainingHevc: draining, stallKey: stallKey,
+                drainingHevc: draining, stallKey: stallKey, localVideo: VerifiedLocal,
                 fastScroll: fastScroll && hevc && fps == 120 && recentProgress && pending <= 2 &&
                     id > protectThrough && id > gapThrough,
                 returningHevc: hevc && returning && pending == 0, steadyHevc: timely && recentProgress,

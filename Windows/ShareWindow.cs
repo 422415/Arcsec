@@ -627,7 +627,7 @@ internal sealed partial class ShareWindow : Form
                 allowLargeHevc444: capture.AllowLargeHevc444, nearby: nearby, setHevc420: capture.SetHevc420,
                 confirmUnchanged: capture.ConfirmUnchanged, stillText: capture.StillText, internet: internet,
                 requestKeyFrame: capture.RequestKeyFrame, stageLatest: internet ? capture.StageLatest : null,
-                submitScrollFrame: capture.SubmitScrollFrame,
+                submitScrollFrame: capture.SubmitScrollFrame, setLocalVideo: capture.SetLocalVideo,
                 readCaret: input.ReadCaret, acceptedClient: accepted, internetTicket: internetTicket, savedLanPrefix: savedLanPrefix,
                 skippedIdle: () => capture.SkippedIdle,
                 bindMedia: internet ? InternetRelay.arcsec_media : null,

@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.68.0 viewer with the Windows 0.78.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.69.0 viewer with the Windows 0.79.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.68.0 over versions 0.1.1 through 0.67.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.69.0 over versions 0.1.1 through 0.68.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -97,6 +97,8 @@ Swipe the keyboard row sideways for arrows, editing keys, **PgUp**, **PgDn** and
 Tap **Stream quality** on the home screen or open **Settings**. Choose **Resolution** (720p, 1080p, 1440p or 4K) and **Frame rate** (30, 60 or 120 fps). Each defaults to **PC default**. The home screen shows your requested quality. Windows 0.71.0 and newer read the choices on the next connection. Older hosts use their own settings.
 
 To set limits on Windows, stop sharing and open **Settings → Android video**. **Use Windows defaults** lets the phone request its own quality when hardware video is enabled. A separate Android profile caps both resolution and frame rate, has its own **Adjust Android quality to the connection** setting and can use the GPU even when Windows viewers use software video. Start sharing and reconnect.
+
+When you select Internet and Arcsec verifies a direct local video route, automatic quality uses the same bitrate settings as a local connection. If video returns to the relay, automatic quality switches back to the Internet budget.
 
 On a local network, the PC waits for the phone to decode earlier pictures before it queues more than six at up to 60 fps or eight at higher rates. This also applies to fixed quality. When the desktop is still, the PC sends fewer pictures. Android acknowledges these idle updates promptly to keep typing responsive. If video feedback stops for 750 ms, control pauses and held keys are released.
 

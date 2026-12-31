@@ -233,6 +233,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     private sealed record AndroidSelection(VideoProfile Profile, bool Adaptive);
     private AndroidSelection? pendingAndroid;
     private bool android;
+    private bool localVideo;
     private volatile bool viewerMain420;
     private volatile bool viewerHevc, viewerLargeHevc;
     private bool WantsHevc => profile.Hevc444 && viewerHevc && !hevcFailed;
@@ -247,15 +248,15 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     private bool cursorHidden, cursorSwitchUnavailable;
     private bool HideCursor => !cursorSwitchUnavailable && input?.LocalCursor == true;
 
-    private bool HighRateScroll => android && useMain420 && profile.Width > Session.MaximumWidth &&
-        !reducedResolution && FrameRate() == 120 && input?.Scrolling == true;
+    private bool HighRateCapture => android && useMain420 && profile.Width > Session.MaximumWidth &&
+        !reducedResolution && FrameRate() == 120;
 
     public bool WaitForSource()
     {
-        // At 4K120 use the WGC wakeup on every scroll slot. The native
-        // capture clock also gates early arrivals after a successful input.
-        if (android && useMain420 && (SkippedIdle || HighRateScroll) && encoder != 0 && sentGpuFrame && encoderRate is 60 or 120 &&
-            FrameRate() == encoderRate && input?.Scrolling == true)
+        // Wake on the first real change, even before the first wheel event
+        // or after the app continues scrolling past the input tail.
+        if (android && useMain420 && encoder != 0 && sentGpuFrame && encoderRate is 60 or 120 &&
+            FrameRate() == encoderRate && (HighRateCapture || (SkippedIdle && input?.Scrolling == true)))
         {
             stop.ThrowIfCancellationRequested();
             return NativeVideo.LanWaitForScrollFrame(encoder, encoderRate) != 0;
@@ -307,7 +308,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     private int stagedResult;
     public void SubmitScrollFrame()
     {
-        if (!HighRateScroll || encoder == 0 || stagedResult < 0 || stop.IsCancellationRequested) return;
+        if (!HighRateCapture || input?.Scrolling != true || encoder == 0 || stagedResult < 0 || stop.IsCancellationRequested) return;
         DesktopCapture.RequireInteractiveDesktop();
         stagedResult = NativeVideo.LanSubmitScrollFrame(encoder);
     }
@@ -378,6 +379,15 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     public void SetHevc420(bool enabled) => viewerMain420 = enabled;
     public void SetAndroidVideo(VideoProfile selected, bool automatic) =>
         Volatile.Write(ref pendingAndroid, new AndroidSelection(selected, automatic));
+
+    // Called on the capture thread only for a proven private UDP route.
+    // Keep Internet authentication and control independent of video quality.
+    public void SetLocalVideo(bool local)
+    {
+        localVideo = local;
+        if (android && adaptation is { CanAdjustBitrate: true })
+            adaptation = new VideoAdaptation(profile, internet: !local);
+    }
     public void AllowLargeHevc444() => viewerLargeHevc = true;
     public int FrameRate() => Math.Min(adaptation?.FramesPerSecond ?? encoderRate,
         profile.UseGpu && jpeg is not null ? VideoProfile.Choices[2].FramesPerSecond : encoderRate);
@@ -412,8 +422,8 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
             profile = phone.Profile;
             adaptive = phone.Adaptive;
             encoderRate = profile.FramesPerSecond;
-            adaptation = adaptive ? new(profile, internet) : null;
-            appliedBitrate = internet && adaptive ? VideoAdaptation.InternetStartupMbps : profile.Bitrate / 1_000_000;
+            adaptation = adaptive ? new(profile, internet && !localVideo) : null;
+            appliedBitrate = adaptation?.BitrateMbps ?? profile.Bitrate / 1_000_000;
         }
         RefreshDisplay();
         if (!profile.UseGpu)
@@ -508,9 +518,9 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
             if (!scroll)
             {
                 int rate = FrameRate();
-                // Use the remainder of the 8.33 ms slot for a 4K scroll.
+                // Use the remainder of the 8.33 ms slot for a 4K frame.
                 // Poll returns as soon as the encoder produces a picture.
-                int budget = HighRateScroll ? 8 : Math.Min(22, 2000 / (3 * rate));
+                int budget = HighRateCapture ? 8 : Math.Min(22, 2000 / (3 * rate));
                 int result = NativeVideo.LanEncodeFrameWithBudget(encoder, compressed!, compressed!.Length, budget,
                     out length, out separatePointer);
                 NativeVideo.Check(result);
