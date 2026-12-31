@@ -604,9 +604,12 @@ internal sealed partial class ShareWindow : Form
             long lastReport = 0;
             int framesSent = 0;
             bool internetInvite = invitation is { IsInternet: true };
+            Task<bool> Approve(IPAddress peer, CancellationToken decision, bool requested) =>
+                RequestApprovalAsync(internet ? "via Internet" : peer.ToString(),
+                    grant, input, requested ? phone ?? profile : profile, wait, remember, decision,
+                    nearby is not null, internetInvite, requested);
             await Session.ShareAsync(listener, remote, invitation,
-                (peer, decision) => RequestApprovalAsync(internet ? "via Internet" : peer.ToString(),
-                    grant, input, profile, wait, remember, decision, nearby is not null, internetInvite),
+                (peer, decision) => Approve(peer, decision, false),
                 capture.Capture, token, status.Report, internetInvite ? null : grant, profile.FramesPerSecond,
                 capture.RequestJpeg, capture.FrameRate, measured => {
                     capture.Observe(measured);
@@ -630,6 +633,7 @@ internal sealed partial class ShareWindow : Form
                 submitScrollFrame: capture.SubmitScrollFrame, setLocalVideo: capture.SetLocalVideo,
                 readCaret: input.ReadCaret, acceptedClient: accepted, internetTicket: internetTicket, savedLanPrefix: savedLanPrefix,
                 skippedIdle: () => capture.SkippedIdle,
+                approveVirtualScreen: (peer, decision) => Approve(peer, decision, true),
                 bindMedia: internet ? InternetRelay.arcsec_media : null,
                 setAndroidVideo: (height60, height120, targetHeight, targetFps) =>
                     capture.SetAndroidVideo((phone ?? profile).ForAndroid(height60, height120,
@@ -638,7 +642,7 @@ internal sealed partial class ShareWindow : Form
     }
 
     private async Task<bool> RequestApprovalAsync(string peer, InputGrant grant, WindowsInput input, VideoProfile profile, bool paired, bool remember,
-        CancellationToken token, bool numbersMatched, bool internetInvite)
+        CancellationToken token, bool numbersMatched, bool internetInvite, bool requestedVirtual)
     {
         if (internetInvite)
         {
@@ -675,13 +679,29 @@ internal sealed partial class ShareWindow : Form
         string? virtualName = null;
         bool automatic = await InvokeAsync(() => {
             token.ThrowIfCancellationRequested();
+            // A phone may change outputs only with automatic control of
+            // this PC. A failed request never shares a physical screen.
+            if (requestedVirtual && (!paired || !autoAccess.Checked || !autoControl.Checked || !profile.UseGpu))
+            {
+                decision.SetResult(false);
+                return false;
+            }
             if (paired && autoAccess.Checked)
             {
                 DesktopCapture.RequireInteractiveDesktop();
                 restoreDelay.Stop();
                 automaticallyAdmitted = true;
                 virtualScreen.Enabled = false;
-                useVirtual = switchingDisplay = virtualScreen.Checked;
+                useVirtual = virtualScreen.Checked || requestedVirtual;
+                // A normal connection inside the reconnect grace period
+                // must release a phone-requested output before capture.
+                if (!useVirtual && switchingDisplay)
+                {
+                    int error = RestoreDisplays();
+                    if (error != 0) throw new System.ComponentModel.Win32Exception(error,
+                        $"Could not restore the previous display layout (Windows error {error}).");
+                }
+                switchingDisplay = useVirtual;
                 if (useVirtual) virtualName = displayPower?.Output.Name;
                 if (useVirtual) hostStatus.Text = "Preparing the temporary display…";
                 return true;
@@ -709,6 +729,7 @@ internal sealed partial class ShareWindow : Form
                 var name = new System.Text.StringBuilder(64);
                 int rc = NativeVideo.LanCreateTemporaryDisplay(profile.Width, profile.Height,
                     profile.FramesPerSecond, name, name.Capacity, out temporaryDisplay);
+                if (rc != 0 && requestedVirtual) return false;
                 if (rc != 0) throw new System.ComponentModel.Win32Exception(rc,
                     $"Could not start the temporary {profile.Width} × {profile.Height} display (Windows error {rc}).");
                 virtualName = name.ToString();
@@ -716,7 +737,8 @@ internal sealed partial class ShareWindow : Form
             await InvokeAsync(() => {
                 token.ThrowIfCancellationRequested();
                 DesktopCapture.RequireInteractiveDesktop();
-                if (!autoAccess.Checked) throw new OperationCanceledException(token);
+                if (!autoAccess.Checked || (requestedVirtual && !autoControl.Checked))
+                    throw new OperationCanceledException(token);
                 SharedDisplayPower.Target? target = null;
                 if (virtualName is not null)
                 {

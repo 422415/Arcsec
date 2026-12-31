@@ -28,7 +28,13 @@ public readonly record struct VideoDelivery(FrameCodec Codec, TimeSpan WriteTime
         BaselineReceiptTime is { TotalMilliseconds: <= 10 } && ReceiptTime is { TotalMilliseconds: <= 15 } &&
         LatestReceiptTime is { TotalMilliseconds: <= 15 } && !WaitedForRoom && !SharedPause;
 
-    internal bool TimelyMobileFeedback => DirectMedia && ReceiptNumber != 0 && PendingFrames is >= 0 and <= 4 &&
+    // A fast virtual display can put five or six frames in flight during
+    // one normal cellular round trip. A 30 Hz source needs far fewer.
+    internal int MobilePendingLimit => SendInterval.TotalMilliseconds is > 0 and < 16 &&
+        BaselineReceiptTime is { TotalMilliseconds: > 10 and <= 75 } baseline
+        ? Math.Clamp((int)Math.Ceiling(baseline.TotalMilliseconds / Math.Max(1000.0 / 120, SendInterval.TotalMilliseconds)), 4, 6) : 4;
+
+    internal bool TimelyMobileFeedback => DirectMedia && ReceiptNumber != 0 && PendingFrames >= 0 && PendingFrames <= MobilePendingLimit &&
         BaselineReceiptTime is { TotalMilliseconds: > 10 and <= 75 } baseline &&
         LatestReceiptTime is { TotalMilliseconds: > 0 and <= 90 } latest &&
         (latest - baseline).TotalMilliseconds < 20 && OldestPendingAge is not { TotalMilliseconds: > 100 } &&
@@ -50,6 +56,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
     public const int InternetStartupMbps = 3;
     public const int InternetBitrateMbps = 5;
     internal const int MobileScrollMbps = 8;
+    private const int Mobile4KMbps = 12;
     public const int MaximumBitrateMbps = 36;
     public const int MinimumBitrateMbps = 3;
     private const int EmergencyBitrateMbps = 2;
@@ -57,11 +64,11 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
     internal const int RisingDelayMs = 25;
     private const int WindowSize = 12;
     private int framesMeasured, congested, blocked, clear, clearReceipts, stableWindows, congestedWindows;
-    private int risingDelay, backoffPictures, stalledPictures;
+    private int risingDelay, stalledPictures;
     private int flushRemaining;
     private double previousExtra;
     private bool queueGrew;
-    private int recentOutage;
+    private double outageRemainingMs, backoffMs;
     private bool inOutage, clusteredOutage, cautiousIncrease, recoveringHighRate;
     private FrameCodec? previousCodec;
     public bool CanAdjustBitrate { get; private set; } = true;
@@ -73,7 +80,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
     private long windowBytes, windowWireBytes;
     private int scrollPictures, fastReceipts, timelyScrollReceipts;
     private int sourcePictures, sourceUpdates, fastUpdates, detailPictures;
-    private double sourceSeconds, pictureFactor = 1;
+    private double sourceSeconds, mobileLoad, pictureFactor = 1;
     private int localPressure, localRecovery;
     private double windowSeconds, fullSizeMbps, overheadMbps;
     private bool onBackup, wasDirect;
@@ -89,6 +96,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
     {
         BitrateMbps = bitrateMbps;
         CanAdjustBitrate = canAdjustBitrate;
+        mobileLoad = 0;
         pictureFactor = 1;
         detailPictures = fastUpdates = 0;
     }
@@ -100,7 +108,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
     // The sender, queue and diagnostics continue to use BitrateMbps.
     public double EncoderMbps(bool settling)
     {
-        double factor = settling && detailPictures > 0 ? 4 : pictureFactor;
+        double factor = settling && detailPictures > 0 ? 6 : pictureFactor;
         return Math.Min(MaximumBitrateMbps, BitrateMbps * factor);
     }
 
@@ -110,6 +118,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
         int jpegLimit = profile.UseGpu ? 92 : Math.Min(94, (int)profile.JpegQuality + 4);
         if (delivery.Codec != previousCodec)
         {
+            mobileLoad = 0;
             pictureFactor = 1;
             detailPictures = fastUpdates = 0;
             if (previousCodec is FrameCodec.H264 or FrameCodec.Hevc444 or FrameCodec.Hevc420 && delivery.Codec == FrameCodec.Jpeg)
@@ -118,8 +127,8 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             previousCodec = delivery.Codec;
             clearReceipts = 0;
             localPressure = localRecovery = 0;
-            flushRemaining = risingDelay = backoffPictures = stalledPictures = 0;
-            recentOutage = 0;
+            flushRemaining = risingDelay = stalledPictures = 0;
+            outageRemainingMs = backoffMs = 0;
             inOutage = clusteredOutage = cautiousIncrease = recoveringHighRate = false;
             wasDirect = false;
             returnMbps = 0;
@@ -149,12 +158,13 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             wasDirect = delivery.DirectMedia;
             if (onBackup != delivery.RelayFallback)
             {
+                mobileLoad = 0;
                 pictureFactor = 1;
                 detailPictures = fastUpdates = 0;
                 onBackup = delivery.RelayFallback;
                 clearReceipts = 0;
-                flushRemaining = risingDelay = backoffPictures = stalledPictures = 0;
-                recentOutage = 0;
+                flushRemaining = risingDelay = stalledPictures = 0;
+                outageRemainingMs = backoffMs = 0;
                 inOutage = clusteredOutage = cautiousIncrease = recoveringHighRate = false;
                 framesMeasured = congested = blocked = clear = stableWindows = congestedWindows = 0;
                 windowBytes = 0;
@@ -182,7 +192,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     // estimate even well past startup. Rebuild it on UDP.
                     bool settling = delivery.DirectMedia && delivery.Codec == FrameCodec.Hevc420 &&
                         fpsLimit >= 50 && relayPictures >= WindowSize;
-                    if (settling) recentOutage = 3 * fpsLimit;
+                    if (settling) outageRemainingMs = 3000;
                     if (CanAdjustBitrate) BitrateMbps = !settling && relayPictures < 60 && returnMbps > 0
                         ? returnMbps : Math.Min(BitrateMbps, InternetBitrateMbps);
                 }
@@ -201,7 +211,11 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             // At 60 fps two complete measurement windows cost 400 ms. When
             // several more pictures than the route normally carries are in
             // flight, act on two distinct late receipts or a full send window.
-            if (backoffPictures > 0) backoffPictures--;
+            // A 120 Hz capture cap can produce just 30 updates/s, or fewer
+            // during idle. A three-second hold must not take 360 pictures.
+            double elapsedMs = delivery.SendInterval > TimeSpan.Zero ? delivery.SendInterval.TotalMilliseconds : period;
+            backoffMs = Math.Max(0, backoffMs - elapsedMs);
+            outageRemainingMs = Math.Max(0, outageRemainingMs - elapsedMs);
             bool stalled = false;
             bool flushing = false;
             if (framesMeasured == 1) queueGrew = false;
@@ -239,7 +253,6 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 // windows. Count distinct outages only after the queue drains.
                 // A wait can end with just one late ACK outstanding. Include
                 // the time we actually stopped sending in that case.
-                if (recentOutage > 0) recentOutage--;
                 double outageMs = Math.Max(90, 4 * period);
                 bool longWait = delivery.WaitedForRoom && (delivery.SendInterval - floor).TotalMilliseconds >= outageMs;
                 // A recovered queue can look clear by the end of this window.
@@ -252,22 +265,22 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 {
                     // Full-size HEVC needs room for motion after a pause. Only
                     // sustained congestion across windows can cut below this floor.
-                    if (recentOutage > 0 && backoffPictures == 0 &&
+                    if (outageRemainingMs > 0 && backoffMs == 0 &&
                         BitrateMbps > outageFloor && BitrateMbps <= InternetBitrateMbps)
                     {
                         BitrateMbps = BitrateMbps > MinimumBitrateMbps
                             ? Math.Max(MinimumBitrateMbps, BitrateMbps - 1)
                             : Math.Max(outageFloor, BitrateMbps - .5);
                         congestedWindows = 0;
-                        backoffPictures = FramesPerSecond;
+                        backoffMs = 1000;
                     }
                     inOutage = true;
                     if (directHevc)
                     {
                         cautiousIncrease = true;
-                        if (recentOutage > 0) clusteredOutage = true;
+                        if (outageRemainingMs > 0) clusteredOutage = true;
                     }
-                    recentOutage = 3 * FramesPerSecond;
+                    outageRemainingMs = 3000;
                     stableWindows = 0;
                 }
                 // Keep early cuts at high rates. A single late burst
@@ -283,18 +296,18 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     queued >= 4 && stalledPictures >= 2)
                 {
                     BitrateMbps = FullSizeHevcFloorMbps;
-                    backoffPictures = FramesPerSecond;
+                    backoffMs = 1000;
                     congestedWindows = stableWindows = 0;
                 }
-                else if (BitrateMbps > InternetBitrateMbps && backoffPictures == 0 &&
+                else if (BitrateMbps > InternetBitrateMbps && backoffMs == 0 &&
                     (urgent || risingDelay >= 2 || (delivery.WaitedForRoom && queued >= 4 && stalled)))
                 {
                     if (directHevc) recoveringHighRate = true;
                     BitrateMbps = Math.Max(InternetBitrateMbps, Math.Floor(BitrateMbps * .75));
-                    backoffPictures = 60;
+                    backoffMs = 60 * period;
                     risingDelay = stableWindows = 0;
                 }
-                else if (directHevc && FramesPerSecond >= 50 && backoffPictures == 0 &&
+                else if (directHevc && FramesPerSecond >= 50 && backoffMs == 0 &&
                     BitrateMbps is > 1.25 and <= InternetBitrateMbps && queued >= 3)
                 {
                     // At low rates require three distinct delayed receipts or
@@ -302,7 +315,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     bool pressure = BitrateMbps > EmergencyBitrateMbps
                         ? !inOutage && (stalledPictures >= 2 || (newReceipt && risingDelay >= 2))
                         : stalled && ((newReceipt && risingDelay >= 3) ||
-                            (recentOutage > 0 && !inOutage && stalledPictures >= 3));
+                            (outageRemainingMs > 0 && !inOutage && stalledPictures >= 3));
                     if (pressure)
                     {
                         // While the route is being established, a growing
@@ -312,7 +325,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                             stalledPictures >= 2 && BitrateMbps is > EmergencyBitrateMbps and <= InternetStartupMbps;
                         BitrateMbps = opening ? Math.Max(EmergencyBitrateMbps, BitrateMbps - .75)
                             : BitrateMbps - (BitrateMbps > 2.5 ? .5 : .25);
-                        backoffPictures = FramesPerSecond;
+                        backoffMs = 1000;
                         // Give the new rate a full window before a further
                         // reduction or resize can use the same evidence.
                         congestedWindows = stableWindows = 0;
@@ -340,22 +353,27 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
             windowWireBytes += delivery.WireBytes;
             windowSeconds += delivery.SendInterval.TotalSeconds;
             bool cellular4K = directHevc && profile.Height == 2160 && FramesPerSecond == 120 &&
-                !ReducedResolution && CanAdjustBitrate && BitrateMbps is >= InternetStartupMbps and <= MobileScrollMbps &&
+                !ReducedResolution && CanAdjustBitrate && BitrateMbps is >= InternetStartupMbps and <= Mobile4KMbps &&
                 delivery.BaselineReceiptTime is { TotalMilliseconds: > 10 and <= 75 };
             double gap = delivery.SendInterval.TotalMilliseconds;
             if (!cellular4K || delivery.SharedPause || busyWriter || stalled || queueGrew ||
-                delivery.PendingFrames > 4 || extra >= RisingDelayMs || recentOutage > 0 || backoffPictures > 0)
+                delivery.PendingFrames > delivery.MobilePendingLimit || extra >= 50 || outageRemainingMs > 0 || backoffMs > 0)
             {
                 pictureFactor = 1;
                 detailPictures = fastUpdates = 0;
+                mobileLoad = 0;
             }
             else
             {
                 // Two quick updates are enough to revoke the extra allowance
                 // on wake. Never learn a slow source from blocked sends.
                 fastUpdates = gap < 20 || delivery.WindowsSurfaces > 1 ? fastUpdates + 1 : 0;
-                if (fastUpdates >= 2) pictureFactor = 1;
-                if (gap >= 100)
+                if (fastUpdates >= 2)
+                {
+                    pictureFactor = 1;
+                    detailPictures = 0;
+                }
+                if (gap >= 120)
                 {
                     if (detailPictures > 0) detailPictures--;
                     if (detailPictures == 0 && delivery.WindowsSurfaces == 0) pictureFactor = 1;
@@ -394,26 +412,44 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     fullSizeMbps = fullSizeMbps == 0 ? wireMbps : .75 * fullSizeMbps + .25 * wireMbps;
             }
             bool busy = windowBytes * 8 * FramesPerSecond >= BitrateMbps * 650_000 * WindowSize;
+            // HEVC spends unevenly across a pan. Smooth the actual share of
+            // the wire budget only while Windows is producing new pictures.
+            double load = windowSeconds > 0 ? windowWireBytes * 8e-6 / (windowSeconds * BitrateMbps) : 0;
+            if (cellular4K && sourcePictures >= 6 && blocked == 0 && !queueGrew)
+                mobileLoad = mobileLoad == 0 ? load : .6 * mobileLoad + .4 * load;
+            else mobileLoad = 0;
+            bool normalOverhead = windowBytes > 0 && windowWireBytes >= windowBytes &&
+                windowWireBytes <= windowBytes * 1.2 + (mobileLoad > 0 ? 100 * WindowSize : 0);
+            bool withinMobileBudget = normalOverhead && (mobileLoad > 0 ? mobileLoad <= 1 && load <= 1.25 : load <= 1);
+            bool measuredMobile = cellular4K && sourcePictures >= 6 && clearReceipts >= 7 &&
+                blocked == 0 && !queueGrew && delivery.TimelyMobileFeedback &&
+                outageRemainingMs == 0 && backoffMs == 0 && withinMobileBudget;
             if (cellular4K)
             {
                 // Reserve 20% for headers, parity and variation in frame size.
                 // Count every WGC arrival, including coalesced surfaces. Quiet
                 // gaps, recovery traffic and late ACKs cannot buy larger frames.
-                bool healthy = sourcePictures >= 8 && clearReceipts >= 7 && blocked == 0 && !queueGrew &&
-                    gap <= 65 && delivery.WindowsSurfaces > 0 && windowBytes > 0 &&
-                    delivery.TimelyMobileFeedback && recentOutage == 0 && backoffPictures == 0 &&
-                    windowWireBytes >= windowBytes && windowWireBytes <= windowBytes * 1.2 &&
-                    windowWireBytes * 8e-6 <= windowSeconds * BitrateMbps;
-                if (healthy)
+                if (measuredMobile && fastUpdates < 2)
                 {
                     double factor = .8 * FramesPerSecond * sourceSeconds / sourceUpdates;
-                    pictureFactor = fastUpdates >= 2 ? 1 : Math.Clamp(Math.Floor(factor * 4) / 4, 1, Math.Min(3, pictureFactor + 1));
-                    // Spend at most two ordinary idle refreshes refining a
-                    // stopped swipe. No additional pictures or forced IDRs.
-                    if (scrollPictures >= 6) detailPictures = 2;
+                    pictureFactor = Math.Clamp(Math.Floor(factor * 4) / 4, 1, 3);
+                    // Use existing idle refreshes only. A pause at the end of
+                    // this window must not restart the refinement budget.
+                    if (scrollPictures >= 6 && gap <= 65 && delivery.WindowsSurfaces > 0)
+                        detailPictures = 3;
                 }
-                else if (sourcePictures < 4 || clearReceipts < 6 || windowWireBytes * 8e-6 > windowSeconds * BitrateMbps)
+                else if (clearReceipts < 6 || !normalOverhead || mobileLoad > 1.6)
+                {
                     pictureFactor = 1;
+                    detailPictures = 0;
+                }
+                else if (sourcePictures < 4) pictureFactor = 1;
+                else if (mobileLoad > 1)
+                {
+                    // Trim persistent overspend without repeatedly jumping
+                    // between the full 120 fps budget and a 30 Hz allowance.
+                    pictureFactor = Math.Max(1, Math.Floor(4 * pictureFactor / mobileLoad) / 4);
+                }
             }
             if (blocked >= 3 || congested >= 6)
             {
@@ -475,7 +511,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 bool steadySwipe = FramesPerSecond == 120 && !ReducedResolution &&
                     scrollMbps >= .75 && windowSeconds <= WindowSize / 45.0 && withinBudget && drained &&
                     clear >= 10 && clearReceipts >= 8 && blocked == 0 && !queueGrew && !clusteredOutage &&
-                    backoffPictures == 0 && recentOutage == 0;
+                    backoffMs == 0 && outageRemainingMs == 0;
                 // A 4K swipe rarely consumes 65% of the full 120 fps budget.
                 // Allow small probes up to the Internet ceiling only with
                 // fresh low-delay acknowledgements throughout active motion.
@@ -484,15 +520,16 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 // encoder. At 3 Mb/s that can consume a full picture budget
                 // while using just 0.75 Mb/s. Check demand per picture, but
                 // charge the actual wire bytes and time for the whole window.
-                bool enoughMotion = cellular4K
+                bool enoughMotion = measuredMobile
+                    ? scrollPictures >= 6 && timelyScrollReceipts >= 6 && windowSeconds <= WindowSize / 15.0
+                    : cellular4K
                     ? scrollPictures >= 8 && timelyScrollReceipts >= 7 && clear >= 9 && windowSeconds <= WindowSize / 17.0
                     : scrollPictures >= 10 && timelyScrollReceipts >= 8 && clear >= 10 && windowSeconds <= WindowSize / 20.0;
                 bool mobileSwipe = FramesPerSecond == 120 && !ReducedResolution &&
-                    BitrateMbps is >= InternetStartupMbps and < MobileScrollMbps && enoughMotion && windowSeconds > WindowSize / 45.0 &&
-                    busy && windowWireBytes >= windowBytes && windowWireBytes <= windowBytes * 1.2 &&
-                    windowWireBytes * 8e-6 <= windowSeconds * BitrateMbps &&
-                    drained && blocked == 0 && !queueGrew && !clusteredOutage &&
-                    backoffPictures == 0 && recentOutage == 0;
+                    BitrateMbps >= InternetStartupMbps && BitrateMbps < (measuredMobile ? Mobile4KMbps : MobileScrollMbps) &&
+                    enoughMotion && (measuredMobile || windowSeconds > WindowSize / 45.0) && busy && withinMobileBudget &&
+                    drained && blocked == 0 && !queueGrew && (!clusteredOutage || measuredMobile) &&
+                    backoffMs == 0 && outageRemainingMs == 0;
                 bool cleanSwipe = steadySwipe && BitrateMbps < InternetBitrateMbps;
                 bool scrollProbe = cleanSwipe || (scrolling && scrollMbps >= 1 && withinBudget);
                 bool canProbe = restoring ? drained : starting && FramesPerSecond == fpsLimit
@@ -516,17 +553,18 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                 // drained video at full cadence before probing a higher rate.
                 bool settlingCluster = clusteredOutage && directHevc && !ReducedResolution &&
                     FramesPerSecond == fpsLimit && BitrateMbps >= outageFloor;
-                // A 2.75 Mbps target can earn a 3.25 Mbps retry in 48 pictures,
-                // while the 60-picture guard still prevents a second fast cut.
+                // A post-cut hold also prevents a second fast cut.
                 bool settlingCut = DeferHevcProbesDuringBackoff && directHevc && !ReducedResolution &&
-                    backoffPictures > 0 && BitrateMbps is >= EmergencyBitrateMbps and < InternetBitrateMbps;
+                    backoffMs > 0 && BitrateMbps is >= EmergencyBitrateMbps and < InternetBitrateMbps;
                 if (delivery.Codec == FrameCodec.Hevc420 && FramesPerSecond == fpsLimit &&
-                    (queueGrew || settlingCut || (directHevc && recentOutage > 0 && BitrateMbps >= outageFloor) ||
+                    (queueGrew || settlingCut || (directHevc && outageRemainingMs > 0 && BitrateMbps >= outageFloor) ||
                      (settlingCluster && !drained)))
                     stableWindows = 0;
                 else if (clear >= (restoring ? 8 : 9) && blocked <= 1 && canProbe) stableWindows++;
                 else stableWindows = restoring && !settlingCluster ? Math.Max(0, stableWindows - 1) : 0;
-                int extraWindows = settlingCluster ? (2 * fpsLimit + WindowSize - 1) / WindowSize : 0;
+                double windowDuration = measuredMobile ? Math.Clamp(windowSeconds, WindowSize / (double)fpsLimit, .4)
+                    : WindowSize / (double)fpsLimit;
+                int extraWindows = settlingCluster ? (int)Math.Ceiling(2 / windowDuration) : 0;
                 if (FramesPerSecond < fpsLimit)
                 {
                     if (delivery.DirectMedia ? stableWindows >= 1 && drained : stableWindows >= 2)
@@ -536,7 +574,7 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     }
                 }
                 else if (CanAdjustBitrate && restoring && drained && stableWindows >= (cleanSwipe ? 2 : 4) + extraWindows &&
-                    (recentOutage == 0 || (BitrateMbps < outageFloor && backoffPictures == 0)))
+                    (outageRemainingMs == 0 || (BitrateMbps < outageFloor && backoffMs == 0)))
                 {
                     // Restore HEVC at the proven rate. Avoid raising the
                     // target and sending a full-size keyframe together.
@@ -551,17 +589,20 @@ public sealed class VideoAdaptation(VideoProfile profile, bool internet = false)
                     }
                     stableWindows = 0;
                 }
-                else if (CanAdjustBitrate && !ReducedResolution && recentOutage == 0)
+                else if (CanAdjustBitrate && !ReducedResolution && outageRemainingMs == 0)
                 {
                     // Keep the same clear-route climb from 3 to 5 Mb/s, with
                     // a smaller change while the first HEVC frames settle.
                     bool halfStep = starting && delivery.Codec == FrameCodec.Hevc420 && fpsLimit >= 50;
-                    int probeWindows = highRateProbe ? 20 : fastSwipe || (cellular4K && mobileSwipe && starting) ? 2
+                    int probeWindows = mobileSwipe && measuredMobile && !settlingCluster
+                        ? (BitrateMbps < MobileScrollMbps ? 2 : 3)
+                        : highRateProbe ? 20 : fastSwipe || (cellular4K && mobileSwipe && starting) ? 2
                         : mobileSwipe ? 3 : !halfStep ? 10 : cleanSwipe ? 3 : 5;
                     if (stableWindows >= probeWindows + extraWindows)
                     {
                         double step = highRateProbe || (halfStep && !fastSwipe && !mobileSwipe) ? .5 : 1;
-                        BitrateMbps = Math.Min(mobileSwipe ? MobileScrollMbps : 12, BitrateMbps + (cautiousIncrease ? step / 2 : step));
+                        BitrateMbps = Math.Min(mobileSwipe && !measuredMobile ? MobileScrollMbps : Mobile4KMbps,
+                            BitrateMbps + (cautiousIncrease ? step / 2 : step));
                         if (highRateProbe) recoveringHighRate = false;
                         cautiousIncrease = clusteredOutage = false;
                         stableWindows = 0;

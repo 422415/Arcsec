@@ -4,7 +4,7 @@ This is the [experimental Overnight Lab](Lab/README.md) branch. The [main branch
 
 Arcsec streams a Windows desktop to another PC or an Android phone. Android can view once using an Internet invitation, or pair on a trusted local network for repeat access. The Android viewer supports H.264 and HEVC, encrypted direct UDP video, and relay recovery. Automatic quality adjusts the stream as network conditions change.
 
-The current previews are **Windows 0.83.0**, **Linux 0.72.0** and **Android 0.74.0**. Install the viewer over your existing APK to retain saved PCs. See [phone video settings](Android/README.md#stream-quality) and [touch controls](Android/README.md#while-watching).
+The current previews are **Windows 0.84.0**, **Linux 0.72.0** and **Android 0.75.0**. Install the viewer over your existing APK to retain saved PCs. See [phone video settings](Android/README.md#stream-quality) and [touch controls](Android/README.md#while-watching).
 
 | Platform | Get started | Build |
 | --- | --- | --- |
@@ -114,6 +114,8 @@ Windows 0.13.1 spaces direct video packets across part of each frame interval, i
 On the sharing PC, open **Invite on local network**, enter the viewer’s private IPv4 address and choose **Create invitation**. Give the host address and copied code to the intended viewer privately. On the viewer, open **Use an invitation code**, enter both values and choose **Join once**. Select **Allow viewing** on the host after verifying the request. For manual Windows device pairing, both PCs choose **Pair by code** instead.
 
 ## Use the host with its TV or monitor off
+
+For a single phone session, turn on **Virtual screen** under the saved PC before choosing **Local network** or **Internet**. The switch starts off. The host needs the Parsec Virtual Display Adapter, GPU video and automatic viewing and control. Arcsec keeps the signed-in desktop. Windows may move windows during the switch and wake a monitor when restoring the layout. If the request fails, the phone disconnects before sharing the physical screen.
 
 On a Windows host that already has the Parsec Virtual Display Adapter installed, choose a GPU profile and **Start sharing**. Check **Automatically allow viewing**, then **Use a virtual screen**. Clear **Allow keyboard and mouse automatically** for a view-only connection. The virtual screen choice lasts for the current listener. Windows must be signed in and unlocked.
 

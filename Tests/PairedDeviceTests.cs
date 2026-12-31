@@ -128,18 +128,22 @@ internal static class PairedDeviceTests
             relay.Start();
             using var invite = new Invitation(host);
             var device = new DeviceAccess(host, rememberedViewer);
-            int approvals = 0;
+            int approvals = 0, virtualRequests = 0;
             Task Serve(Invitation? invitation) => Session.ShareAsync(relay, local, invitation, (_, _) => {
                 approvals++;
                 return Task.FromResult(false);
-            }, () => throw new Exception("Unexpected capture"), timeout.Token, device: device, internet: true);
+            }, () => throw new Exception("Unexpected capture"), timeout.Token, device: device, internet: true,
+                approveVirtualScreen: (_, _) => {
+                    virtualRequests++;
+                    return Task.FromResult(false);
+                });
             try { await Serve(invite); throw new Exception("Internet mode allowed invitation enrollment."); }
             catch (InvalidOperationException e) when (e.Message.Contains("previously paired")) { }
 
             var server = Serve(null);
-            foreach (var version in new[] { "LNS4", "LNI1", "LNI2", "LNI3" })
+            foreach (var version in new[] { "LNS4", "LNI1", "LNI2", "LNI3", "VNI3" })
             {
-                if (version is "LNI2" or "LNI3") server = Serve(null);
+                if (version is "LNI2" or "LNI3" or "VNI3") server = Serve(null);
                 int before = approvals;
                 using var tcp = new TcpClient();
                 await tcp.ConnectAsync((IPEndPoint)relay.LocalEndpoint, timeout.Token);
@@ -152,10 +156,12 @@ internal static class PairedDeviceTests
                 await tls.WriteAsync(System.Text.Encoding.ASCII.GetBytes(version), timeout.Token);
                 var answer = new byte[1];
                 int n = await tls.ReadAsync(answer, timeout.Token);
-                Ensure(version != "LNS4" ? n == 1 && answer[0] == 0 && approvals == before + 1 : n == 0 && approvals == 0,
+                Ensure(version != "LNS4" ? n == 1 && answer[0] == 0 && approvals == before + (version == "VNI3" ? 0 : 1)
+                    : n == 0 && approvals == 0,
                     "Internet mode accepted a LAN request or skipped the host decision.");
                 if (version != "LNS4") await ObserveEnd(server);
             }
+            Ensure(virtualRequests == 1, "The saved virtual screen request requires its own decision.");
         }
         Console.WriteLine("PASS saved Internet access requires an existing pairing and an explicit Internet request");
 

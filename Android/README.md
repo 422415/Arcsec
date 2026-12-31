@@ -1,10 +1,10 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.74.0 viewer with the Windows 0.83.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.75.0 viewer with the Windows 0.84.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 
-Install 0.74.0 over versions 0.1.1 through 0.73.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
+Install 0.75.0 over versions 0.1.1 through 0.74.0 with the same signing key to keep your pairing. The Windows host enables automatic viewing and control for existing pairings by default. If you are upgrading directly from 0.1.0, the phone will create a new TLS key. Forget any working 0.1.0 pairing on both devices and pair again.
 
 ## First connection
 
@@ -35,7 +35,9 @@ For a **one-time view**, choose **Invite over Internet** on Windows and confirm 
 
 Under **Settings → Display**, **Prefer 120 Hz** requests a compatible 120 Hz display mode during both LAN and Internet sessions. It can use more battery. Android chooses the active refresh rate. Tap **Show stats** to check the rate reported during playback.
 
-A sleeping monitor can slow desktop updates even with 4K at 120 fps selected. On a healthy direct cellular connection, automatic quality can give each new HEVC picture more bits when Windows updates slowly, raise the network target from 3 toward 8 Mb/s, and refine the image on up to two regular refreshes after scrolling stops. This can use more mobile data. The adjustment leaves the monitor and desktop settings alone.
+A sleeping monitor can slow desktop updates even with 4K at 120 fps selected. On a healthy direct cellular connection, automatic quality can give each new HEVC picture more bits when Windows updates slowly, raise the target toward 8–12 Mb/s and refine the image on up to three regular refreshes after scrolling stops. This can use more mobile data.
+
+To try a faster desktop for one session, turn on **Virtual screen** under the saved PC before tapping **Internet** or **Local network**. The switch starts off. Windows needs the Parsec Virtual Display Adapter, GPU video and automatic viewing and control. The [temporary display](../README.md#use-the-host-with-its-tv-or-monitor-off) uses the current Windows session and turns off other outputs. Windows may move open windows and wake the monitor when restoring the layout after disconnect.
 
 In connection details, **Windows surfaces** shows how often Windows supplied an update during scrolling. **Active scroll video** compares the actual video payload with the target and shows the average compressed picture size. It counts intervals of up to 65 ms with fresh Windows updates.
 

@@ -101,7 +101,8 @@ public static class Session
         bool trialShortRefresh = false, Func<FramePointer?>? readCaret = null, TcpClient? acceptedClient = null, byte[]? internetTicket = null,
         Action<int, int, int, int>? setAndroidVideo = null, int savedLanPrefix = 0,
         Func<bool>? skippedIdle = null, Func<ushort, ushort, ushort, ushort>? bindMedia = null,
-        Action? submitScrollFrame = null, Action<bool>? setLocalVideo = null)
+        Action? submitScrollFrame = null, Action<bool>? setLocalVideo = null,
+        Func<IPAddress, CancellationToken, Task<bool>>? approveVirtualScreen = null)
     {
         bool internetInvite = invitation is { IsInternet: true };
         if (internetInvite && (!internet || device is not null || nearby is not null || expectedViewer is not null || grant is not null))
@@ -164,7 +165,7 @@ public static class Session
             client.SendBufferSize = 64 * 1024;
             using var tls = new SslStream(client.GetStream(), false, validateViewer);
             var secured = false;
-            bool directRequested = false, directVideo = false;
+            bool directRequested = false, directVideo = false, virtualRequest = false;
             try
             {
                 using var handshake = CancellationTokenSource.CreateLinkedTokenSource(expired.Token);
@@ -185,6 +186,10 @@ public static class Session
                 try
                 {
                     await tls.ReadExactlyAsync(hello, handshake.Token);
+                    // Only authenticated, previously paired viewers may ask
+                    // for a virtual output. Validate route and version as usual.
+                    virtualRequest = invitation is null && hello[0] == (byte)'V';
+                    if (virtualRequest) hello[0] = (byte)'L';
                     directVideo = internetInvite ? hello.AsSpan(0, 4).SequenceEqual("LNV3"u8)
                         : internet && hello.AsSpan().SequenceEqual("LNI3"u8);
                     directRequested = directVideo || (internet && !internetInvite && hello.AsSpan().SequenceEqual("LNI2"u8));
@@ -226,7 +231,8 @@ public static class Session
             }
             else decision.CancelAfter(TimeSpan.FromSeconds(30));
             // The relay is local. Display the saved viewer identity only after both pins and the Internet hello.
-            var accepted = await approve(internet && !internetInvite ? expectedViewer! : peer, decision.Token);
+            var decide = virtualRequest ? approveVirtualScreen : approve;
+            var accepted = decide is not null && await decide(internet && !internetInvite ? expectedViewer! : peer, decision.Token);
             if (accepted && invitation is not null && device?.RememberPeer is { } remember)
                 remember(tls.RemoteCertificate!.GetCertHash(HashAlgorithmName.SHA256));
             await tls.WriteAsync(new byte[] { accepted ? (byte)1 : (byte)0 }, stop);
