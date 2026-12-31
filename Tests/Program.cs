@@ -1235,6 +1235,20 @@ Check(scroll120.BitrateMbps == 5 && scroll120.FramesPerSecond == 120, "clean 33 
     Check(fastPhone.BitrateMbps > 5 && fastPhone.EncoderMbps(false) == fastPhone.BitrateMbps,
         "a 120 Hz desktop with five pictures in flight can gain quality without a slow desktop allowance");
 
+    var virtualSwipe = new VideoAdaptation(swipeProfile, internet: true);
+    virtualSwipe.EncoderStarted(4.5, true);
+    var swipe83 = phone with { WindowsSurfaces = 3, SendInterval = TimeSpan.FromMilliseconds(12),
+        PictureBytes = 3800, WireBytes = 4350, PendingFrames = 4 };
+    for (uint i = 1; i <= 12; ++i) virtualSwipe.Observe(swipe83 with { ReceiptNumber = i });
+    Check(virtualSwipe.BitrateMbps == 4.5 && virtualSwipe.EncoderMbps(false) == 5.625 &&
+        virtualSwipe.EncoderMbps(true) == 13.5, "use spare wire capacity on an 83 fps virtual swipe and its first idle refresh");
+    virtualSwipe.Observe(swipe83 with { ReceiptNumber = 13, SendInterval = TimeSpan.FromMilliseconds(183) });
+    Check(virtualSwipe.EncoderMbps(true) == 4.5, "repeat surfaces cannot extend the sharper idle refresh");
+    for (uint i = 14; i <= 36; ++i) virtualSwipe.Observe(swipe83 with { ReceiptNumber = i });
+    Check(virtualSwipe.EncoderMbps(false) > virtualSwipe.BitrateMbps, "a fresh swipe can regain detail");
+    virtualSwipe.Observe(swipe83 with { ReceiptNumber = 37, PendingFrames = 9 });
+    Check(virtualSwipe.EncoderMbps(true) == virtualSwipe.BitrateMbps, "withdraw the extra allowance on queue growth");
+
     var crowded4K = new VideoAdaptation(swipeProfile, internet: true);
     var latePhone = phone with { WindowsSurfaces = 2, PendingFrames = 14,
         BaselineReceiptTime = TimeSpan.FromMilliseconds(36), LatestReceiptTime = TimeSpan.FromMilliseconds(145),
@@ -1256,14 +1270,16 @@ Check(scroll120.BitrateMbps == 5 && scroll120.FramesPerSecond == 120, "clean 33 
         crowded4K.Observe(phone with { ReceiptNumber = ++ack, Scrolling = false, WindowsSurfaces = 0,
             SendInterval = TimeSpan.FromMilliseconds(183) });
     Check(crowded4K.FramesPerSecond == 30, "a relay detour and idle pictures do not release the temporary limit");
-    for (int i = 0; i < 300 && crowded4K.FramesPerSecond < 120; i++)
+    for (int i = 0; i < 420 && crowded4K.FramesPerSecond < 120; i++)
     {
         int bytes = (int)(crowded4K.EncoderMbps(false) * 900);
         crowded4K.Observe(phone with { ReceiptNumber = ++ack, WindowsSurfaces = 2,
             SendInterval = TimeSpan.FromSeconds(1.0 / crowded4K.FramesPerSecond),
             PictureBytes = bytes, WireBytes = bytes + bytes / 10 });
+        if (i == 287) Check(crowded4K.FramesPerSecond == 60 && crowded4K.BitrateMbps >= 5,
+            "hold the 60 fps cap while rebuilding cellular picture quality");
     }
-    Check(crowded4K.FramesPerSecond == 120 && crowded4K.BitrateMbps >= 5 &&
+    Check(crowded4K.FramesPerSecond == 120 && crowded4K.BitrateMbps >= 6 &&
         crowded4K.EncoderMbps(false) == crowded4K.BitrateMbps, "restore quality before returning to 120 fps");
 }
 var recoveringSwipe = new VideoAdaptation(swipeProfile, internet: true);
