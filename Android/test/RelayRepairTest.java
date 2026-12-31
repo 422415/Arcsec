@@ -716,12 +716,22 @@ public final class RelayRepairTest {
             d.activity(now,170,timing,offset==1030?0x8000000000000000L:0x8901010000000000L,2);
             d.received(now,timing,null,false);
             d.rendered(now/1000,now+ms,10*ms);
-            if(d.scrollStalled!=(offset==850))throw new AssertionError("Incorrect wheel stall state");
+            if(d.scrollStalled!=(offset>=850))throw new AssertionError("Incorrect wheel stall state");
         }
-        if(!d.report().contains("sustained pauses 1, longest 340 ms") ||
+        if(!d.report().contains("sustained pauses 1, longest 350 ms") ||
                 !d.report().contains("mouse captured / unknown) 0 / 2 / 0 / 0") ||
                 !d.report().contains("motion gaps >=50 / >=100 ms 3 / 3"))
             throw new AssertionError("Scrolling without movement was counted as idle");
+        // One cursor update and a short finger lift must not split a pause.
+        d.activity(t+1040*ms,0,timing,0x8001010000000000L,0);
+        d.activity(t+1210*ms,170,timing,0x8100000000000000L,1);
+        if(!d.scrollStalled || !d.report().contains("sustained pauses 1, longest 710 ms"))
+            throw new AssertionError("Cursor update cleared the scroll stall");
+        for(int i=1;i<=3;i++)d.activity(t+(1210+10*i)*ms,0,timing,0x8001010000000000L,0);
+        if(d.scrollStalled)throw new AssertionError("Fresh frames did not clear scroll recovery");
+        for(int i=1;i<=2;i++)d.activity(t+(1240+180*i)*ms,170,timing,0x8900000000000000L,1);
+        d.activity(t+2200*ms,170,timing,0,0);
+        if(d.scrollStalled)throw new AssertionError("An idle page kept scroll recovery active");
     }
 
     private static void activeRoute(boolean singleHole) throws Exception {

@@ -30,6 +30,8 @@ final class Diagnostics {
     private boolean scrolling;
     private int quietWheelMs,longestQuietWheelMs,quietWheelRuns,quietWheelEvents,quietSurfaces;
     private final int[] wheelTargets=new int[4];
+    private long lastQuietWheel;
+    private int freshWheelFrames,wholeSteps,quietResumes;
     volatile boolean scrollStalled;
     private int udpPictures,repairRounds,recovered,receiptRepeats,gaps50,gaps100;
     private int wholeRequests,copyRequests,copyWins,copyDeferrals;
@@ -405,6 +407,10 @@ final class Diagnostics {
         scrolling=counts<0;
     }
 
+    synchronized void recoveryWheel(int delta){
+        wholeSteps+=Math.abs(delta)/120;
+    }
+
     // A shorter run of repeats can be ordinary scrolling at a lower source
     // rate. Only remove sustained, confirmed pauses, never a long gap alone.
     synchronized void activity(long arrived,int skippedMs,byte[] timing,long counts,int wheelTarget){
@@ -412,8 +418,21 @@ final class Diagnostics {
         // A sparse desktop can also mean an app isn't responding to wheel
         // input. Count only actual wheel events, never the 300 ms tail.
         int wheel=(int)(counts>>>56)&127, surfaces=(int)(counts>>>48)&255;
-        if(skippedMs>=75 && wheel>=2 && surfaces<=2 && lastReceive!=0){
-            quietWheelMs+=skippedMs;
+        // A pointer update or a brief finger lift between swipes can produce
+        // one fresh picture even while the page is still stuck. Require a
+        // short run of fresh pictures, or a real break in wheel input.
+        if(quietWheelMs>0){
+            if(surfaces>0 && skippedMs<75)freshWheelFrames++;
+            else freshWheelFrames=0;
+            if(freshWheelFrames>=3 || arrived-lastQuietWheel>550_000_000L){
+                if(scrollStalled && freshWheelFrames>=3)quietResumes++;
+                quietWheelMs=freshWheelFrames=0;
+                scrollStalled=false;
+            }
+        }
+        if(skippedMs>=75 && (wheel>=2 || (scrollStalled && wheel>0)) && surfaces<=2 && lastReceive!=0){
+            quietWheelMs+=quietWheelMs==0?skippedMs:(int)((arrived-lastQuietWheel)/1_000_000L);
+            lastQuietWheel=arrived;
             quietWheelEvents+=wheel;
             quietSurfaces+=surfaces;
             wheelTargets[wheelTarget<4?wheelTarget:0]++;
@@ -424,8 +443,6 @@ final class Diagnostics {
             }
             return; // Keep unresponsive scrolling in the motion measurements.
         }
-        quietWheelMs=0;
-        scrollStalled=false;
         if(skippedMs<75 || lastReceive==0)return;
         int fps=timing[8]&127;
         double expected=Math.min(ms(timing,4),Math.min(180,skippedMs)+1000.0/Math.max(30,fps));
@@ -615,6 +632,8 @@ final class Diagnostics {
             "Wheel target samples (foreground / other window / mouse captured / unknown) %d / %d / %d / %d\n",
             quietWheelEvents,quietSurfaces,quietWheelRuns,longestQuietWheelMs,
             wheelTargets[1],wheelTargets[2],wheelTargets[3],wheelTargets[0]));
+        if(quietWheelRuns>0)out.append(String.format(Locale.US,
+            "Scroll recovery · whole steps requested %d, pauses followed by fresh frames %d\n",wholeSteps,quietResumes));
         if(renders>0)out.append("Callbacks by reported display rate (60 / 120 / other Hz) ")
             .append(at60).append(" / ").append(at120).append(" / ").append(renders-at60-at120).append('\n');
         if(hasTimings){

@@ -476,14 +476,20 @@ final class DesktopView extends FrameLayout implements SurfaceHolder.Callback, P
                 }
             }
             case SCROLL -> {
-                int delta=touch.wheel(y);
-                // Keep the original pane throughout a normal swipe. If the
-                // desktop stays still, retarget once under the moving finger.
-                if(previous!=SCROLL)input.wheelAt(grant,u(touch.x),v(touch.y),delta);
-                else if(delta!=0 && !touch.retargeted && session.log.scrollStalled && inside(x,y)){
-                    touch.retargeted=true;
-                    input.wheelAt(grant,u(x),v(y),delta);
-                }else input.wheel(grant,delta);
+                boolean stalled=session.log.scrollStalled;
+                int delta=touch.wheel(y,stalled,up);
+                if(delta!=0){
+                    // Retarget after a full step of movement, so the new
+                    // position is distinct from the start of the stroke.
+                    boolean whole=stalled && delta%120==0;
+                    if(whole)session.log.recoveryWheel(delta);
+                    boolean retarget=whole && !touch.retargeted && inside(x,y);
+                    if(retarget || !touch.targeted){
+                        input.wheelAt(grant,u(retarget?x:touch.x),v(retarget?y:touch.y),delta);
+                        touch.targeted=true;
+                        touch.retargeted=retarget;
+                    }else input.wheel(grant,delta);
+                }
             }
             case PAN -> transform(x,y,0);
             case PINCH -> transform(x,y,span);
