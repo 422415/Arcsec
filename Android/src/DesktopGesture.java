@@ -7,6 +7,7 @@ final class DesktopGesture {
     private final float slop,step;
     private float wheelY;
     private int wheelSent;
+    boolean retargeted;
     private boolean tapPair;
     private float secondX,secondY;
     float targetX,targetY;
@@ -47,6 +48,7 @@ final class DesktopGesture {
     void begin(float x,float y,float span,long grant,Mode mode){
         this.x=x;this.y=wheelY=y;this.span=span;this.grant=grant;this.mode=mode;
         wheelSent=0;
+        retargeted=false;
     }
 
     void beginTap(float px,float py,long permission,long time){

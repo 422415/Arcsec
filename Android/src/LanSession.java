@@ -52,7 +52,7 @@ final class LanSession implements Closeable {
     volatile boolean followCaret;
     private boolean caretRequested;
     private boolean samplePaths;
-    private boolean sourceTiming;
+    private boolean sourceTiming,wheelTiming;
     private FutureTask<ByteBuffer> idleRelay;
     private Diagnostics.Backup backup;
     private volatile long backupDelay;
@@ -213,11 +213,11 @@ final class LanSession implements Closeable {
         // Hosts without these extensions keep the original handshake.
         if(internet && tryDirectVideo){
             SSLParameters parameters=tls.getSSLParameters();
-            parameters.setApplicationProtocols(new String[]{"arcsec-media/2","arcsec-media/1"});
+            parameters.setApplicationProtocols(new String[]{"arcsec-media/3","arcsec-media/2","arcsec-media/1"});
             tls.setSSLParameters(parameters);
         }else if(!internet && saved!=null){
             SSLParameters parameters=tls.getSSLParameters();
-            parameters.setApplicationProtocols(new String[]{"arcsec-saved/2","arcsec-saved/1"});
+            parameters.setApplicationProtocols(new String[]{"arcsec-saved/3","arcsec-saved/2","arcsec-saved/1"});
             tls.setSSLParameters(parameters);
         }
         tls.setSoTimeout(internet?10000:5500);
@@ -257,7 +257,8 @@ final class LanSession implements Closeable {
         tls.setSoTimeout(35000);
         if(in.readUnsignedByte()!=1) throw new IOException("The PC declined the request.");
         String protocol=(internet?tryDirectVideo:saved!=null)?tls.getApplicationProtocol():null;
-        sourceTiming="arcsec-media/2".equals(protocol) || "arcsec-saved/2".equals(protocol);
+        wheelTiming="arcsec-media/3".equals(protocol) || "arcsec-saved/3".equals(protocol);
+        sourceTiming=wheelTiming || "arcsec-media/2".equals(protocol) || "arcsec-saved/2".equals(protocol);
         if(!internet && saved!=null && (sourceTiming || "arcsec-saved/1".equals(protocol))){
             byte[] ticket=new byte[48];
             in.readFully(ticket);
@@ -577,9 +578,9 @@ final class LanSession implements Closeable {
         }
     }
 
-    private static int dataOffset(int header,boolean sourceTiming){
+    private static int dataOffset(int header,int activityBytes){
         return 12+((header&0x4000_0000)!=0?4:0)+((header&CARET_FLAG)!=0?4:0)+((header&TIMING_FLAG)!=0?12:0)+
-            ((header&PATH_TIMING)!=0?8:0)+((header&DELIVERY_TIMING)!=0?8:0)+((header&ACTIVITY_FLAG)!=0?(sourceTiming?9:1):0);
+            ((header&PATH_TIMING)!=0?8:0)+((header&DELIVERY_TIMING)!=0?8:0)+((header&ACTIVITY_FLAG)!=0?activityBytes:0);
     }
 
     private static int videoSize(int header){
@@ -591,9 +592,10 @@ final class LanSession implements Closeable {
         boolean hevc=(header&HEVC_FLAG)!=0;
         if((header<0)==hevc)return false;
         // A fully assembled datagram record has an exact length. The
-        // activity field is one byte in v1 and nine in v2.
-        int offset=dataOffset(header,false);
-        if((header&ACTIVITY_FLAG)!=0 && record.length-offset==videoSize(header)+8)offset+=8;
+        // activity field is one byte in v1, nine in v2 and ten in v3.
+        int offset=dataOffset(header,1);
+        int extra=record.length-offset-videoSize(header);
+        if((header&ACTIVITY_FLAG)!=0 && (extra==8 || extra==9))offset+=extra;
         return videoSize(header)==record.length-offset && VideoConfig.independent(record,offset,hevc);
     }
 
@@ -625,7 +627,7 @@ final class LanSession implements Closeable {
         }
         int size=videoSize(header);
         if(size<1 || size>MAX_FRAME)throw new IOException("Invalid relay replay size.");
-        int length=dataOffset(header,sourceTiming)+size;
+        int length=dataOffset(header,wheelTiming?10:sourceTiming?9:1)+size;
         byte[] record=new byte[length];
         System.arraycopy(prefix.array(),0,record,0,8);
         in.readFully(record,8,length-8);
@@ -838,6 +840,7 @@ final class LanSession implements Closeable {
         if(timing)source.readFully(picture.timing,0,delivery?28:extended?20:12);
         int idleMs=activity?source.readUnsignedByte():-1;
         long sourceCounts=activity && sourceTiming?source.readLong():0;
+        int wheelTarget=activity && wheelTiming?source.readUnsignedByte():0;
         boolean key=extended && picture.timing[8]<0;
         if(extended)picture.timing[8]&=127;
         // The host supplies its rate on local TLS frames too. Both the
@@ -847,7 +850,7 @@ final class LanSession implements Closeable {
         if (picture.data.length<size) picture.data=new byte[Math.max(size,64*1024)];
         source.readFully(picture.data,0,size);
         picture.arrived=System.nanoTime();
-        if(activity)log.activity(picture.arrived,idleMs,picture.timing);
+        if(activity)log.activity(picture.arrived,idleMs,picture.timing,sourceCounts,wheelTarget);
         if(activity && sourceTiming)log.source(sourceCounts,picture.timing);
         boolean orderedUdp=picture.udp && path.timing.frame==number+1;
         if(picture.udp)number=path.timing.frame-1;
@@ -908,6 +911,15 @@ final class LanSession implements Closeable {
             lastInput=System.nanoTime();
             write(grant,kind,(a<<16)|(b&65535));
         }
+    }
+
+    // Position and first wheel delta share one grant check and stream write.
+    synchronized void wheelAt(long grant,int x,int y,int delta) throws IOException {
+        if(grant==0 || grant!=inputGrant())return;
+        lastInput=System.nanoTime();
+        out.write(ByteBuffer.allocate(2*feedback.length)
+            .putLong(grant).put((byte)1).putInt((x<<16)|y)
+            .putLong(grant).put((byte)8).putInt(delta<<16).array());
     }
 
     // Keep one soft-keyboard action together, including modifier releases.

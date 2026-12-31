@@ -37,6 +37,7 @@ public readonly record struct VideoFrame(FrameCodec Codec, ReadOnlyMemory<byte> 
     public uint Revision { get; init; }
     public uint CaptureEncodeTiming { get; init; }
     public ulong SourceCounts { get; init; }
+    public byte WheelTarget { get; init; }
     public double TargetMbps { get; init; }
     // Delivered in the same ordered TLS record sequence as this picture.
     // Empty means discard any previous repairs, including after a restart.
@@ -131,6 +132,8 @@ public static class Session
         var mediaProtocol = new SslApplicationProtocol("arcsec-media/1");
         var setupWithSource = new SslApplicationProtocol("arcsec-saved/2");
         var mediaWithSource = new SslApplicationProtocol("arcsec-media/2");
+        var setupWithWheel = new SslApplicationProtocol("arcsec-saved/3");
+        var mediaWithWheel = new SslApplicationProtocol("arcsec-media/3");
         var credentials = SslStreamCertificateContext.Create(invitation?.Certificate ?? device!.Identity,
             additionalCertificates: null, offline: true);
         RemoteCertificateValidationCallback? validateViewer = device is null ? null
@@ -170,8 +173,8 @@ public static class Session
                     ServerCertificateContext = credentials, EnabledSslProtocols = internet ? SslProtocols.Tls13 : Protocols,
                     AllowRenegotiation = false, AllowTlsResume = !internet && device is null,
                     ClientCertificateRequired = device is not null,
-                    ApplicationProtocols = internetTicket is not null ? [setupWithSource, setupProtocol] :
-                        internet && bindMedia is not null ? [mediaWithSource, mediaProtocol] : null,
+                    ApplicationProtocols = internetTicket is not null ? [setupWithWheel, setupWithSource, setupProtocol] :
+                        internet && bindMedia is not null ? [mediaWithWheel, mediaWithSource, mediaProtocol] : null,
                     CertificateChainPolicy = device is null ? null : PinnedChainPolicy()
                 }, handshake.Token);
                 if (device is not null && !tls.IsMutuallyAuthenticated)
@@ -230,10 +233,10 @@ public static class Session
             if (!accepted)
                 return;
             var protocol = tls.NegotiatedApplicationProtocol;
-            if (internetTicket is not null && (protocol == setupProtocol || protocol == setupWithSource))
+            if (internetTicket is not null && (protocol == setupProtocol || protocol == setupWithSource || protocol == setupWithWheel))
                 await tls.WriteAsync(internetTicket, stop);
             int viewerDrawsPointer = 0;
-            bool mediaProtocolEnabled = directVideo && (protocol == mediaProtocol || protocol == mediaWithSource);
+            bool mediaProtocolEnabled = directVideo && (protocol == mediaProtocol || protocol == mediaWithSource || protocol == mediaWithWheel);
             using var direct = directRequested ? await DirectReceipts.OpenAsync(tls, directVideo, stop,
                 detailed: mediaProtocolEnabled) ?? (mediaProtocolEnabled
                     ? await DirectReceipts.OpenIrohAsync(tls, client, bindMedia!, stop) : null) : null;
@@ -247,7 +250,9 @@ public static class Session
                 TrialShortRefresh = trialShortRefresh,
                 SetLocalVideo = internet ? setLocalVideo : null,
                 SubmitScrollFrame = submitScrollFrame,
-                SkippedIdle = skippedIdle, SourceTiming = protocol == mediaWithSource || protocol == setupWithSource
+                SkippedIdle = skippedIdle, WheelTiming = protocol == mediaWithWheel || protocol == setupWithWheel,
+                SourceTiming = protocol == mediaWithSource || protocol == setupWithSource ||
+                    protocol == mediaWithWheel || protocol == setupWithWheel
             };
             async Task Receive(CancellationToken token)
             {
@@ -334,6 +339,7 @@ public static class Session
         public volatile bool WaitReasonRequested;
         public volatile bool ActivityRequested;
         public bool SourceTiming { get; init; }
+        public bool WheelTiming { get; init; }
         public Func<bool>? SkippedIdle { get; init; }
         private long lastIdle;
 
@@ -1323,7 +1329,7 @@ public static class Session
         Action<VideoDelivery>? videoDelivery, Func<TimeSpan, CancellationToken, ValueTask>? waitForFrame,
         Func<CancellationToken, ValueTask<bool>>? waitForSource, Func<bool>? confirmUnchanged, Func<Task<ReadOnlyMemory<byte>>>? stillText, CancellationToken stop)
     {
-        var header = new byte[HeaderSize + PointerSize + PointerSize + 12 + 8 + 8 + 1 + 8];
+        var header = new byte[HeaderSize + PointerSize + PointerSize + 12 + 8 + 8 + 1 + 8 + 1];
         long previousSend = 0;
         double suppressedMs = 0;
         VideoDelivery previous = default;
@@ -1458,6 +1464,9 @@ public static class Session
                 }
                 continue;
             }
+            // The first capture applies the negotiated Android profile. The
+            // viewer configures MediaCodec from this picture's timing header.
+            if (previousSend == 0) rate = Math.Clamp(frameRate(), 1, MaximumFramesPerSecond);
             var data = encoded.Data;
             if (data.IsEmpty || data.Length > MaximumFrame)
                 throw new InvalidDataException("The host could not encode a frame within the size limit.");
@@ -1551,6 +1560,7 @@ public static class Session
                     {
                         BinaryPrimitives.WriteUInt64BigEndian(header.AsSpan(headerLength), encoded.SourceCounts);
                         headerLength += 8;
+                        if (receipts.WheelTiming) header[headerLength++] = encoded.WheelTarget;
                     }
                 }
             }

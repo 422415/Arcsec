@@ -114,9 +114,11 @@ public final class DesktopControlsTest {
                 session.submitted(7,System.nanoTime());
                 input.keys(7,ALT|9);
                 input.wheel(7,-30);
+                input.wheelAt(7,0,1,-40);
                 writer.submit(()->{}).get(2,TimeUnit.SECONDS);
-                check(bytes.writes==2); // Alt+Tab together, then wheel.
+                check(bytes.writes==3); // Chord, wheel, targeted wheel.
                 session.submitted(7,System.nanoTime()-1_000_000_000L);
+                input.wheelAt(7,1,0,120);
                 input.keys(7,CTRL|'C');
                 input.pointer(7,2,.5f,.5f);
                 writer.submit(()->{}).get(2,TimeUnit.SECONDS);
@@ -125,6 +127,8 @@ public final class DesktopControlsTest {
                     check(b.getLong()==7 && b.get()==(code>0?9:10) && b.getInt()==Math.abs(code)<<16);
                 }
                 check(b.getLong()==7 && b.get()==8 && b.getInt()==(-30<<16));
+                check(b.getLong()==7 && b.get()==1 && b.getInt()==65535);
+                check(b.getLong()==7 && b.get()==8 && b.getInt()==(-40<<16));
                 check(!b.hasRemaining());
                 session.receipt(3);
                 field(session,"lastReceipt").setLong(session,System.nanoTime()-180_000_000L);

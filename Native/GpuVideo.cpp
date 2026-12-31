@@ -313,6 +313,9 @@ struct Encoder {
     }
     std::chrono::steady_clock::time_point lastGraphicsInput{};
     std::chrono::steady_clock::time_point nextScrollSlot{};
+    // Admit an already available WGC surface slightly before the slot.
+    // ProcessInput and the timer wake consume part of the 8.33 ms budget.
+    static constexpr auto scrollLead = std::chrono::microseconds(500);
     bool scrollSubmitted = false;
     UINT graphicsInputsInFlight = 0;
     // Capture-thread counts since the last output. An arrival alone does
@@ -869,7 +872,9 @@ struct Encoder {
         // and discard any credit after a missed refresh or idle period.
         if (main420 && graphicsCapture && internet) {
             const auto period = std::chrono::nanoseconds(duration * 100);
-            if (start < nextScrollSlot || start - nextScrollSlot >= period)
+            // Carry the original deadline forward on an early submission.
+            // Otherwise a run of early wakes could exceed the requested cap.
+            if (start + scrollLead < nextScrollSlot || start - nextScrollSlot >= period)
                 nextScrollSlot = start;
             else
                 nextScrollSlot = std::max(nextScrollSlot, start - period / 3);
@@ -1508,7 +1513,7 @@ extern "C" __declspec(dllexport) BOOL __cdecl LanWaitForScrollFrame(void* encode
     if (codec->graphicsInputsInFlight) return fps == 120;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(1000000 / fps);
     codec->graphicsCapture->WaitUntil(deadline, nullptr, [] { return false; }, false, false,
-        fps == 120 ? codec->nextScrollSlot : Encoder::Clock::time_point::min());
+        fps == 120 ? codec->nextScrollSlot - Encoder::scrollLead : Encoder::Clock::time_point::min());
     return TRUE;
 }
 
@@ -1518,7 +1523,7 @@ extern "C" __declspec(dllexport) HRESULT __cdecl LanSubmitScrollFrame(void* enco
     auto* codec = static_cast<Encoder*>(encoder);
     if (!codec || !codec->graphicsCapture || !codec->main420 || !codec->internet ||
         codec->preparedDesktop || codec->graphicsInputsInFlight || codec->scrollSubmitted ||
-        Encoder::Clock::now() < codec->nextScrollSlot) return S_FALSE;
+        Encoder::Clock::now() + Encoder::scrollLead < codec->nextScrollSlot) return S_FALSE;
     Apartment apartment;
     TRY(apartment.result);
     TRY(codec->ReadEncoderEvents());
@@ -1698,7 +1703,7 @@ extern "C" __declspec(dllexport) HRESULT __cdecl LanEncodeFrameWithBudget(
         // Near the usual 4K120 output time, a full millisecond of polling
         // jitter can push the last datagram into the following capture slot.
         const int pollUs = codec->main420 && codec->graphicsCapture && budgetMs == 8 &&
-            submitted && left <= 4000 ? 350 : 1000;
+            submitted && left <= 4500 ? 200 : 1000;
         codec->WaitForEncoder(static_cast<DWORD>(std::min<int64_t>(left, pollUs)));
     }
 }

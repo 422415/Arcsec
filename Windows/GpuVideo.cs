@@ -234,6 +234,7 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     private AndroidSelection? pendingAndroid;
     private bool android;
     private bool localVideo;
+    private VideoAdaptation? localBudget;
     private volatile bool viewerMain420;
     private volatile bool viewerHevc, viewerLargeHevc;
     private bool WantsHevc => profile.Hevc444 && viewerHevc && !hevcFailed;
@@ -384,9 +385,15 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
     // Keep Internet authentication and control independent of video quality.
     public void SetLocalVideo(bool local)
     {
+        if (localVideo == local) return;
         localVideo = local;
         if (android && adaptation is { CanAdjustBitrate: true })
-            adaptation = new VideoAdaptation(profile, internet: !local);
+        {
+            // A brief relay handoff must not take a struggling local link
+            // straight back to the full 4K target on its next UDP picture.
+            if (!local) localBudget = adaptation;
+            adaptation = local ? localBudget ?? new(profile) : new(profile, internet: true);
+        }
     }
     public void AllowLargeHevc444() => viewerLargeHevc = true;
     public int FrameRate() => Math.Min(adaptation?.FramesPerSecond ?? encoderRate,
@@ -560,8 +567,11 @@ internal sealed class HostVideo(VideoProfile profile, bool adaptive, Action<stri
                 PublishStatus(reducedRateReason is null ? status : $"{status} · {reducedRateReason}");
                 var pointer = separatePointer != 0 ? HostPointer.Read(DesktopCapture.Display(DisplayName).Bounds) : null;
                 var wireCodec = useHevc ? FrameCodec.Hevc444 : useMain420 ? FrameCodec.Hevc420 : FrameCodec.H264;
+                ulong counts = android && useWindowsCapture ? SourceCounts() : 0;
                 return new VideoFrame(wireCodec, compressed.AsMemory(0, length), pointer) {
-                    SourceCounts = android && useWindowsCapture ? SourceCounts() : 0,
+                    SourceCounts = counts,
+                    WheelTarget = ((counts >> 56) & 127) >= 2 && ((counts >> 48) & 255) <= 2 &&
+                        ((counts >> 32) & 255) >= 4 ? HostCaret.WheelTarget() : (byte)0,
                     MixedText = text, Scroll = scroll, TargetMbps = appliedBitrate,
                     CaptureEncodeTiming = useHevc ? 0 : NativeVideo.LanFrameTiming(encoder)
                 };
