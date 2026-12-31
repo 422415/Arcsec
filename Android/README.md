@@ -1,6 +1,6 @@
 # Arcsec for Android
 
-The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.75.0 viewer with the Windows 0.85.0 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
+The Arcsec viewer runs on Android 12 and newer. Use the arm64 Arcsec 0.75.0 viewer with the Windows 0.85.1 host. For one-time viewing, you can [connect over the Internet](#away-from-home) without a LAN pairing. Audio is unavailable.
 
 ## Updating
 

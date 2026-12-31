@@ -55,12 +55,25 @@ struct DisplayLayout {
             static_cast<UINT32>(modes.size()), modes.data(), SDC_USE_SUPPLIED_DISPLAY_CONFIG | action);
     }
 
-    static bool Parsec(const DISPLAYCONFIG_PATH_INFO& path) {
-        DISPLAYCONFIG_TARGET_DEVICE_NAME target{};
+    static bool TargetName(const DISPLAYCONFIG_PATH_INFO& path, DISPLAYCONFIG_TARGET_DEVICE_NAME& target) {
         target.header = {DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, sizeof(target),
             path.targetInfo.adapterId, path.targetInfo.id};
-        return !DisplayConfigGetDeviceInfo(&target.header) &&
+        return DisplayConfigGetDeviceInfo(&target.header) == ERROR_SUCCESS;
+    }
+
+    static bool Parsec(const DISPLAYCONFIG_PATH_INFO& path) {
+        DISPLAYCONFIG_TARGET_DEVICE_NAME target{};
+        return TargetName(path, target) &&
             !_wcsnicmp(target.monitorDevicePath, L"\\\\?\\DISPLAY#PSCCDD0#", 20);
+    }
+
+    static bool DetachedParsec(const DISPLAYCONFIG_PATH_INFO& path) {
+        const auto& t = path.targetInfo;
+        DISPLAYCONFIG_TARGET_DEVICE_NAME target{};
+        return t.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED &&
+            (t.statusFlags & DISPLAYCONFIG_TARGET_FORCED_AVAILABILITY_SYSTEM) &&
+            TargetName(path, target) && !target.monitorDevicePath[0] && target.flags.edidIdsValid &&
+            target.edidManufactureId == 0x6342 && target.edidProductCodeId == 0xCDD0; // PSCCDD0
     }
 };
 
@@ -157,14 +170,27 @@ struct TemporaryDisplay {
         return ERROR_NOT_READY;
     }
 
+    LONG PrepareOriginal() {
+        LONG rc = original.Read();
+        if (rc || original.paths.empty()) return rc;
+        for (const auto& p : original.paths)
+            if (DisplayLayout::Parsec(p)) return ERROR_BUSY;
+        rc = RestoreOriginal(SDC_VALIDATE);
+        // With the physical monitor off, Windows can retain the last removed
+        // Parsec target as the only desktop. There is no monitor to restore.
+        if (rc == ERROR_GEN_FAILURE && original.paths.size() == 1 &&
+            DisplayLayout::DetachedParsec(original.paths.front())) {
+            original = {};
+            return ERROR_SUCCESS;
+        }
+        return rc;
+    }
+
     LONG Start(DWORD width, DWORD height, DWORD fps) {
         wchar_t path[512]{};
         if (!Find(path, _countof(path))) return ERROR_DEVICE_NOT_AVAILABLE;
-        LONG rc = original.Read();
+        LONG rc = PrepareOriginal();
         if (rc) return rc;
-        for (const auto& p : original.paths)
-            if (DisplayLayout::Parsec(p)) return ERROR_BUSY;
-        if (!original.paths.empty() && (rc = RestoreOriginal(SDC_VALIDATE))) return rc;
         adapter = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (adapter == INVALID_HANDLE_VALUE) return GetLastError();
